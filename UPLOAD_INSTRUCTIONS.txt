@@ -1,46 +1,49 @@
-KAFUBU BLOCK SCHOOL PORTAL - VERSION 21
-PUPIL REGISTRATION INTERNAL SERVER ERROR FIX
+KAFUBU BLOCK SCHOOL PORTAL - VERSION 22
+PUPIL EDITING, AUTOMATIC NUMBERS AND RESULT SEARCH
 
-UPLOAD ONLY THESE TWO FILES
+UPLOAD ONLY THESE FOUR FILES
 
-FILE 1: app.py
-GitHub location: repository root
+1. app.py
+   GitHub location: repository root/app.py
 
-1. Open the Kafubublock GitHub repository.
-2. Open app.py.
-3. Click the pencil/Edit button.
-4. Select all the old code and delete it.
-5. Open the new app.py from this package, copy all its code and paste it into GitHub.
-6. Click Commit changes.
+2. students.html
+   GitHub location: templates/students.html
 
-FILE 2: students.html
-GitHub location: templates/students.html
+3. edit_student.html
+   GitHub location: templates/edit_student.html
 
-1. Return to the repository root.
-2. Open templates.
-3. Open students.html.
-4. Click the pencil/Edit button.
-5. Replace all the old code with the code from templates/students.html in this package.
-6. Click Commit changes.
+4. student_results.html
+   GitHub location: templates/student_results.html
 
-DEPLOY ON RENDER
+SIMPLE GITHUB PROCEDURE
 
-1. Open the Render service.
-2. Wait for automatic deployment or choose Manual Deploy, then Deploy latest commit.
-3. Wait until the service shows Live.
-4. Refresh the Pupil Register page with Ctrl + F5.
+1. Extract this ZIP file on your computer.
+2. Open your Kafubublock GitHub repository.
+3. Open app.py, click Edit, replace all its code with the new app.py, and commit.
+4. Open the templates folder.
+5. Replace students.html with the new templates/students.html and commit.
+6. Add or replace edit_student.html using templates/edit_student.html and commit.
+7. Replace student_results.html with the new templates/student_results.html and commit.
+8. Open Render and wait for automatic deployment, or choose Manual Deploy > Deploy latest commit.
+9. Wait until the service shows Live, then refresh with Ctrl + F5.
 
-WHAT THE FIX DOES
+NEW FUNCTIONS
 
-- Stops duplicate pupil numbers from causing an Internal Server Error.
-- Shows which pupil is already using the number.
-- Prevents accidental double registration.
-- Saves the pupil and pupil login together.
-- Shows a clear retry message when the database is temporarily busy.
-- Automatically uses the assigned class-teacher name when the Class Teacher field is blank.
+- Edit all pupil information: number, name, grade, class, class teacher, gender and parent phone.
+- Existing results and attendance remain linked after editing.
+- Registration class is selected from a list; a new class can also be added.
+- Student numbers are generated automatically and permanently in ascending order.
+- Number examples:
+  Form 1: KB2026-F1-0001, KB2026-F1-0002
+  Form 2: KB2026-F2-0001
+  Grade 10: KB2026-G10-0001
+  Grade 11: KB2026-G11-0001
+- Each grade and year has its own independent sequence.
+- Deleted numbers are not reused.
+- Teachers can search pupils by any part of the name or student number when checking results.
 
 IMPORTANT
 
-- Every pupil must have a different Pupil Number.
 - Do not upload or replace school.db.
 - Do not delete the Render persistent disk or /var/data.
+- The new database sequence table is created automatically when Render starts.

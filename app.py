@@ -114,6 +114,10 @@ CALENDAR_MANAGEMENT_ROLES = ['headteacher', 'deputy_headteacher', 'hr'] + list(R
 RECOVERY_ALLOWED_EMAIL = os.environ.get('RECOVERY_ALLOWED_EMAIL', '').strip().lower()
 TERMS = ['Term 1', 'Term 2', 'Term 3']
 GRADES = ['Form 1', 'Form 2', 'Form 3', 'Form 4', 'Form 5', 'Grade 10', 'Grade 11', 'Grade 12']
+GRADE_NUMBER_CODES = {
+    'Form 1': 'F1', 'Form 2': 'F2', 'Form 3': 'F3', 'Form 4': 'F4', 'Form 5': 'F5',
+    'Grade 10': 'G10', 'Grade 11': 'G11', 'Grade 12': 'G12',
+}
 
 # Allowed file types protect the website from dangerous uploads such as .exe, .php, .bat.
 ALLOWED_IMAGE_EXTENSIONS = {'jpg', 'jpeg', 'png', 'gif', 'webp'}
@@ -257,6 +261,13 @@ def init_db():
     )''')
     if not column_exists(c, 'students', 'class_teacher'):
         c.execute('ALTER TABLE students ADD COLUMN class_teacher TEXT')
+
+    c.execute('''CREATE TABLE IF NOT EXISTS pupil_number_sequences (
+        registration_year INTEGER NOT NULL,
+        grade TEXT NOT NULL,
+        last_number INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(registration_year, grade)
+    )''')
 
     c.execute('''CREATE TABLE IF NOT EXISTS student_grade_changes (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -773,6 +784,38 @@ def pupil_username_from_number(student_number):
     """Create a safe login name while keeping familiar numbers such as KBSS-004 -> kbss004."""
     username = ''.join(character for character in (student_number or '').casefold() if character.isalnum())
     return username[:50]
+
+
+def next_pupil_number(conn, grade, registration_year):
+    """Reserve the next permanent number for one grade and year inside the current transaction."""
+    grade_code = GRADE_NUMBER_CODES[grade]
+    prefix = f'KB{registration_year}-{grade_code}-'
+    sequence = conn.execute(
+        '''SELECT last_number FROM pupil_number_sequences
+           WHERE registration_year=? AND grade=?''',
+        (registration_year, grade),
+    ).fetchone()
+    if sequence:
+        next_number = int(sequence['last_number']) + 1
+    else:
+        highest_existing = 0
+        existing_numbers = conn.execute(
+            'SELECT student_number FROM students WHERE student_number LIKE ?',
+            (f'{prefix}%',),
+        ).fetchall()
+        for existing in existing_numbers:
+            suffix = (existing['student_number'] or '')[len(prefix):]
+            if suffix.isdigit():
+                highest_existing = max(highest_existing, int(suffix))
+        next_number = highest_existing + 1
+    conn.execute(
+        '''INSERT INTO pupil_number_sequences(registration_year, grade, last_number)
+           VALUES(?,?,?)
+           ON CONFLICT(registration_year,grade)
+           DO UPDATE SET last_number=excluded.last_number''',
+        (registration_year, grade, next_number),
+    )
+    return f'{prefix}{next_number:04d}'
 
 
 def password_is_strong(password):
@@ -1869,21 +1912,34 @@ def edit_school_about():
         return redirect(url_for('about'))
     return render_template('edit_school_about.html', content=get_website_content())
 
+def pupil_class_options(conn):
+    return conn.execute('''SELECT grade, class_name FROM (
+                           SELECT grade, class_name FROM students WHERE trim(class_name)!=''
+                           UNION
+                           SELECT grade, class_name FROM class_teacher_assignments WHERE trim(class_name)!=''
+                           ) ORDER BY grade, class_name''').fetchall()
+
+
 @app.route('/students', methods=['GET','POST'])
 @login_required
 @roles_required('teacher', *ROLE_TO_DEPT.keys(), 'headteacher', 'deputy_headteacher', 'hr')
 def students():
     if request.method == 'POST':
-        student_number = ' '.join(request.form.get('student_number', '').split())[:40].upper()
         full_name = ' '.join(request.form.get('full_name', '').split())[:150]
         grade = request.form.get('grade', '').strip()
-        class_name = ' '.join(request.form.get('class_name', '').split())[:40]
+        selected_class = request.form.get('class_name', '').strip()
+        class_name = (
+            ' '.join(request.form.get('new_class_name', '').split())[:40]
+            if selected_class == '__new__'
+            else ' '.join(selected_class.split())[:40]
+        )
         class_teacher = ' '.join(request.form.get('class_teacher', '').split())[:150]
         gender = request.form.get('gender', '').strip()
         parent_phone = request.form.get('parent_phone', '').strip()[:40]
+        registration_year = datetime.now().year
 
-        if not student_number or not full_name or not class_name:
-            flash('Enter the pupil number, full name and class.', 'warning')
+        if not full_name or not class_name:
+            flash('Enter the pupil full name and select or add a class.', 'warning')
             return redirect(url_for('students'))
         if grade not in GRADES:
             flash('Select a valid grade or form.', 'warning')
@@ -1891,27 +1947,10 @@ def students():
         if gender not in {'Female', 'Male', ''}:
             gender = ''
 
-        username = pupil_username_from_number(student_number)
-        if not username:
-            flash('The pupil number must contain at least one letter or number.', 'warning')
-            return redirect(url_for('students'))
-
         conn = get_db()
+        student_number = ''
         try:
-            existing_pupil = conn.execute(
-                '''SELECT student_number, full_name, grade, class_name FROM students
-                   WHERE lower(trim(student_number))=lower(?) LIMIT 1''',
-                (student_number,),
-            ).fetchone()
-            if existing_pupil:
-                flash(
-                    f'Pupil number {student_number} is already registered to '
-                    f'{existing_pupil["full_name"]} in {existing_pupil["grade"]} '
-                    f'{existing_pupil["class_name"]}. Do not register the same pupil twice.',
-                    'warning',
-                )
-                return redirect(url_for('students'))
-
+            conn.execute('BEGIN IMMEDIATE')
             if not class_teacher:
                 assignment = conn.execute(
                     '''SELECT teacher_name FROM class_teacher_assignments
@@ -1921,22 +1960,13 @@ def students():
                 if assignment:
                     class_teacher = assignment['teacher_name']
 
-            existing_user = conn.execute(
-                'SELECT * FROM users WHERE lower(username)=lower(?) LIMIT 1',
-                (username,),
-            ).fetchone()
-            reuse_orphan_account = bool(
-                existing_user
-                and existing_user['role'] == 'student'
-                and (existing_user['student_number'] or '').strip().casefold() == student_number.casefold()
-            )
-            if existing_user and not reuse_orphan_account:
-                base_username = username[:44]
-                suffix = 2
-                username = f'{base_username}pupil'
-                while conn.execute('SELECT 1 FROM users WHERE lower(username)=lower(?)', (username,)).fetchone():
-                    username = f'{base_username}pupil{suffix}'
-                    suffix += 1
+            student_number = next_pupil_number(conn, grade, registration_year)
+            username = pupil_username_from_number(student_number)
+            base_username = username[:44]
+            suffix = 2
+            while conn.execute('SELECT 1 FROM users WHERE lower(username)=lower(?)', (username,)).fetchone():
+                username = f'{base_username}pupil{suffix}'
+                suffix += 1
 
             temporary_password = generate_temporary_password()
             conn.execute(
@@ -1946,33 +1976,20 @@ def students():
                 (student_number, full_name, grade, class_name, gender, parent_phone,
                  class_teacher, datetime.now().strftime('%Y-%m-%d %H:%M')),
             )
-            if reuse_orphan_account:
-                conn.execute(
-                    '''UPDATE users SET password=?, full_name=?, position='Pupil', department=NULL,
-                       bio=?, phone=?, student_number=?, must_change_password=1, is_active=1
-                       WHERE id=?''',
-                    (generate_password_hash(temporary_password), full_name,
-                     'Pupil portal account for viewing academic results.', parent_phone,
-                     student_number, existing_user['id']),
-                )
-            else:
-                conn.execute(
-                    '''INSERT INTO users(
-                       username,password,role,full_name,position,department,bio,email,phone,
-                       student_number,must_change_password,is_active)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,1,1)''',
-                    (username, generate_password_hash(temporary_password), 'student', full_name,
-                     'Pupil', None, 'Pupil portal account for viewing academic results.',
-                     '', parent_phone, student_number),
-                )
+            conn.execute(
+                '''INSERT INTO users(
+                   username,password,role,full_name,position,department,bio,email,phone,
+                   student_number,must_change_password,is_active)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,1,1)''',
+                (username, generate_password_hash(temporary_password), 'student', full_name,
+                 'Pupil', None, 'Pupil portal account for viewing academic results.',
+                 '', parent_phone, student_number),
+            )
             conn.commit()
         except sqlite3.IntegrityError:
             conn.rollback()
-            flash(
-                f'Pupil number {student_number} is already in use. The duplicate was not saved. '
-                'Refresh the pupil list and use a different pupil number if this is another child.',
-                'warning',
-            )
+            app.logger.exception('Automatic pupil number collision')
+            flash('The automatic number was already in use. No pupil was saved. Please submit once again.', 'warning')
             return redirect(url_for('students'))
         except sqlite3.OperationalError:
             conn.rollback()
@@ -1991,12 +2008,168 @@ def students():
             conn.close()
 
         flash(
-            f'Pupil added successfully. Username: {username}. Temporary password: '
-            f'{temporary_password}. Give it privately to the pupil; it must be changed at first login.',
+            f'Pupil added successfully. Pupil number: {student_number}. Username: {username}. '
+            f'Temporary password: {temporary_password}. Give these details privately to the pupil.',
             'success',
         )
         return redirect(url_for('students'))
-    conn=get_db(); rows=conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall(); conn.close(); return render_template('students.html', students=rows)
+
+    conn = get_db()
+    rows = conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
+    class_options = pupil_class_options(conn)
+    conn.close()
+    return render_template('students.html', students=rows, class_options=class_options,
+                           registration_year=datetime.now().year, grade_number_codes=GRADE_NUMBER_CODES)
+
+
+@app.route('/edit-student/<int:student_id>', methods=['GET', 'POST'])
+@login_required
+@roles_required('teacher', *ROLE_TO_DEPT.keys(), 'headteacher', 'deputy_headteacher', 'hr')
+def edit_student(student_id):
+    """Edit every pupil identity field without losing results or attendance."""
+    conn = get_db()
+    student = conn.execute('SELECT * FROM students WHERE id=?', (student_id,)).fetchone()
+    if not student:
+        conn.close()
+        flash('Pupil record not found.', 'danger')
+        return redirect(url_for('students'))
+
+    if request.method == 'POST':
+        old_student_number = student['student_number']
+        student_number = ' '.join(request.form.get('student_number', '').split())[:40].upper()
+        full_name = ' '.join(request.form.get('full_name', '').split())[:150]
+        grade = request.form.get('grade', '').strip()
+        selected_class = request.form.get('class_name', '').strip()
+        class_name = (
+            ' '.join(request.form.get('new_class_name', '').split())[:40]
+            if selected_class == '__new__'
+            else ' '.join(selected_class.split())[:40]
+        )
+        class_teacher = ' '.join(request.form.get('class_teacher', '').split())[:150]
+        gender = request.form.get('gender', '').strip()
+        parent_phone = request.form.get('parent_phone', '').strip()[:40]
+
+        if not student_number or not full_name or not class_name:
+            conn.close()
+            flash('Pupil number, full name and class are required.', 'warning')
+            return redirect(url_for('edit_student', student_id=student_id))
+        if grade not in GRADES:
+            conn.close()
+            flash('Select a valid grade or form.', 'warning')
+            return redirect(url_for('edit_student', student_id=student_id))
+        if gender not in {'Female', 'Male', ''}:
+            gender = ''
+
+        duplicate = conn.execute(
+            '''SELECT id, full_name FROM students WHERE id<>?
+               AND lower(trim(student_number))=lower(?) LIMIT 1''',
+            (student_id, student_number),
+        ).fetchone()
+        if duplicate:
+            conn.close()
+            flash(f'That pupil number is already used by {duplicate["full_name"]}.', 'warning')
+            return redirect(url_for('edit_student', student_id=student_id))
+
+        if not class_teacher:
+            assignment = conn.execute(
+                '''SELECT teacher_name FROM class_teacher_assignments
+                   WHERE grade=? AND class_name=? LIMIT 1''',
+                (grade, class_name),
+            ).fetchone()
+            if assignment:
+                class_teacher = assignment['teacher_name']
+
+        linked_user = conn.execute(
+            "SELECT * FROM users WHERE role='student' AND student_number=? LIMIT 1",
+            (old_student_number,),
+        ).fetchone()
+        temporary_password = None
+        try:
+            conn.execute(
+                '''UPDATE students SET student_number=?, full_name=?, grade=?, class_name=?,
+                   gender=?, parent_phone=?, class_teacher=? WHERE id=?''',
+                (student_number, full_name, grade, class_name, gender, parent_phone,
+                 class_teacher, student_id),
+            )
+            if linked_user:
+                username = pupil_username_from_number(student_number)
+                base_username = username[:44]
+                suffix = 2
+                while conn.execute(
+                    'SELECT 1 FROM users WHERE id<>? AND lower(username)=lower(?)',
+                    (linked_user['id'], username),
+                ).fetchone():
+                    username = f'{base_username}pupil{suffix}'
+                    suffix += 1
+                conn.execute(
+                    '''UPDATE users SET username=?, full_name=?, phone=?, student_number=?, is_active=1
+                       WHERE id=?''',
+                    (username, full_name, parent_phone, student_number, linked_user['id']),
+                )
+            else:
+                username = pupil_username_from_number(student_number)
+                base_username = username[:44]
+                suffix = 2
+                while conn.execute('SELECT 1 FROM users WHERE lower(username)=lower(?)', (username,)).fetchone():
+                    username = f'{base_username}pupil{suffix}'
+                    suffix += 1
+                temporary_password = generate_temporary_password()
+                conn.execute(
+                    '''INSERT INTO users(username,password,role,full_name,position,department,bio,
+                       email,phone,student_number,must_change_password,is_active)
+                       VALUES(?,?,?,?,?,?,?,?,?,?,1,1)''',
+                    (username, generate_password_hash(temporary_password), 'student', full_name,
+                     'Pupil', None, 'Pupil portal account for viewing academic results.', '',
+                     parent_phone, student_number),
+                )
+
+            conn.execute(
+                '''UPDATE result_download_logs SET student_number=?, student_name=?, grade=?, class_name=?
+                   WHERE student_id=?''',
+                (student_number, full_name, grade, class_name, student_id),
+            )
+            if (
+                student['grade'] != grade
+                or student['class_name'] != class_name
+                or (student['class_teacher'] or '') != class_teacher
+            ):
+                conn.execute(
+                    '''INSERT INTO student_grade_changes(
+                       student_id, student_number, student_name, previous_grade, previous_class,
+                       previous_class_teacher, new_grade, new_class, new_class_teacher,
+                       changed_by, changed_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)''',
+                    (student_id, student_number, full_name, student['grade'], student['class_name'],
+                     student['class_teacher'] or '', grade, class_name, class_teacher,
+                     session.get('full_name', ''), datetime.now().strftime('%Y-%m-%d %H:%M:%S')),
+                )
+            conn.commit()
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            conn.close()
+            flash('The pupil number or login name is already in use. No changes were saved.', 'warning')
+            return redirect(url_for('edit_student', student_id=student_id))
+        except sqlite3.Error:
+            conn.rollback()
+            app.logger.exception('Pupil edit database error')
+            conn.close()
+            flash('The pupil information could not be updated. No changes were saved.', 'danger')
+            return redirect(url_for('edit_student', student_id=student_id))
+
+        conn.close()
+        if temporary_password:
+            flash(
+                f'Pupil information updated and a missing login was created. Username: {username}. '
+                f'Temporary password: {temporary_password}.',
+                'success',
+            )
+        else:
+            flash('All pupil information was updated successfully.', 'success')
+        return redirect(url_for('students'))
+
+    class_options = pupil_class_options(conn)
+    conn.close()
+    return render_template('edit_student.html', student=student, class_options=class_options)
+
 
 @app.route('/delete-student/<int:student_id>', methods=['POST'])
 @login_required
@@ -2445,19 +2618,27 @@ def edit_result(result_id):
 @login_required
 @student_results_open_required
 def student_results():
-    conn=get_db(); selected_student_id=request.args.get('student_id')
+    conn=get_db(); selected_student_id=request.args.get('student_id'); search=request.args.get('q', '').strip()[:100]
     if session.get('role') == 'student' and is_student_results_active():
         user = conn.execute('SELECT * FROM users WHERE id=?', (session['user_id'],)).fetchone()
         student = conn.execute('SELECT * FROM students WHERE student_number=?', (user['student_number'],)).fetchone() if user and user['student_number'] else None
         rows = get_student_result_rows(conn, student['id']) if student else []
         attendance_details, attendance_summary = get_student_attendance(conn, student['id']) if student else ([], [])
-        conn.close(); return render_template('student_results.html', student=student, results=rows, students=[], attendance_details=attendance_details, attendance_summary=attendance_summary)
+        conn.close(); return render_template('student_results.html', student=student, results=rows, students=[], attendance_details=attendance_details, attendance_summary=attendance_summary, search='')
     if session.get('role') in ['teacher','headteacher','deputy_headteacher','hr'] or session.get('role','').startswith('hod_'):
-        students_list=conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
+        student_query = 'SELECT * FROM students WHERE 1=1'
+        student_params = []
+        if search:
+            for search_word in search.split():
+                student_query += ' AND (full_name LIKE ? OR student_number LIKE ?)'
+                search_term = f'%{search_word}%'
+                student_params.extend([search_term, search_term])
+        student_query += ' ORDER BY grade, class_name, full_name'
+        students_list=conn.execute(student_query, student_params).fetchall()
         student = conn.execute('SELECT * FROM students WHERE id=?', (selected_student_id,)).fetchone() if selected_student_id else None
         rows = get_student_result_rows(conn, selected_student_id) if selected_student_id else []
         attendance_details, attendance_summary = get_student_attendance(conn, selected_student_id) if selected_student_id else ([], [])
-        conn.close(); return render_template('student_results.html', student=student, results=rows, students=students_list, attendance_details=attendance_details, attendance_summary=attendance_summary)
+        conn.close(); return render_template('student_results.html', student=student, results=rows, students=students_list, attendance_details=attendance_details, attendance_summary=attendance_summary, search=search)
     conn.close(); flash('You are not allowed to access that page.', 'danger'); return redirect(url_for('dashboard'))
 
 

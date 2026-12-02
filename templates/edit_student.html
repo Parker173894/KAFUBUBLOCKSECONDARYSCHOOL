@@ -1,0 +1,76 @@
+{% extends 'base.html' %}
+{% block content %}
+<section class="page">
+  <h2>Edit All Pupil Information</h2>
+  <p>Changes to the pupil number, name and phone are also applied to the pupil's login account. Existing results and attendance are preserved.</p>
+
+  <form method="post" class="form-card wide">
+    <label>Pupil Number</label>
+    <input name="student_number" value="{{ student.student_number }}" maxlength="40" required>
+
+    <label>Full Name</label>
+    <input name="full_name" value="{{ student.full_name }}" maxlength="150" required>
+
+    <label>Grade/Form</label>
+    <select id="editGrade" name="grade" required>
+      {% for grade in GRADES %}<option value="{{ grade }}" {% if student.grade == grade %}selected{% endif %}>{{ grade }}</option>{% endfor %}
+    </select>
+
+    <label>Class</label>
+    <select id="editClass" name="class_name" required>
+      {% set current_found = namespace(value=false) %}
+      {% for item in class_options %}
+        {% if item.grade == student.grade and item.class_name == student.class_name %}{% set current_found.value = true %}{% endif %}
+        <option value="{{ item.class_name }}" data-grade="{{ item.grade }}" {% if item.grade == student.grade and item.class_name == student.class_name %}selected{% endif %}>{{ item.class_name }}</option>
+      {% endfor %}
+      {% if not current_found.value %}<option value="{{ student.class_name }}" data-grade="{{ student.grade }}" selected>{{ student.class_name }}</option>{% endif %}
+      <option value="__new__" data-new-class="1">Add a new class</option>
+    </select>
+
+    <div id="editNewClassArea" hidden>
+      <label>New Class Name</label>
+      <input id="editNewClassName" name="new_class_name" maxlength="40" placeholder="Enter the new class">
+    </div>
+
+    <label>Class Teacher</label>
+    <input name="class_teacher" value="{{ student.class_teacher or '' }}" maxlength="150" placeholder="Leave blank to use the assigned class teacher">
+
+    <label>Gender</label>
+    <select name="gender">
+      <option value="Female" {% if student.gender == 'Female' %}selected{% endif %}>Female</option>
+      <option value="Male" {% if student.gender == 'Male' %}selected{% endif %}>Male</option>
+      <option value="" {% if not student.gender %}selected{% endif %}>Not indicated</option>
+    </select>
+
+    <label>Parent/Guardian Phone</label>
+    <input name="parent_phone" value="{{ student.parent_phone or '' }}" maxlength="40">
+
+    <button class="btn" type="submit">Save All Changes</button>
+    <a class="btn secondary" href="{{ url_for('students') }}">Cancel</a>
+  </form>
+</section>
+
+<script>
+(function () {
+  const grade = document.getElementById('editGrade');
+  const classSelect = document.getElementById('editClass');
+  const newArea = document.getElementById('editNewClassArea');
+  const newName = document.getElementById('editNewClassName');
+  function update() {
+    Array.from(classSelect.options).forEach(function (option) {
+      if (!option.dataset.grade) return;
+      const visible = option.dataset.grade === grade.value;
+      option.hidden = !visible;
+      option.disabled = !visible;
+      if (!visible && option.selected) classSelect.value = '__new__';
+    });
+    const addingNew = classSelect.value === '__new__';
+    newArea.hidden = !addingNew;
+    newName.required = addingNew;
+  }
+  grade.addEventListener('change', update);
+  classSelect.addEventListener('change', update);
+  update();
+}());
+</script>
+{% endblock %}

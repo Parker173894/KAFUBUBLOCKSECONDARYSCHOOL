@@ -1,32 +1,113 @@
 {% extends 'base.html' %}
 {% block content %}
 <section class="page">
-  <h2>Pupil Register</h2>
-  <p>Teachers, HODs, HR and school management can register learners from <b>Form 1</b> up to <b>Form 5</b>, and <b>Grade 10</b> to <b>Grade 12</b> before entering results.</p>
-  <div class="notice"><b>Important:</b> Every pupil number must be unique. If a pupil is already listed below, do not register the same pupil again.</div>
+  <h2>Pupil Registration and Records</h2>
+  <p>Register a pupil by selecting the grade and class. The portal generates the next pupil number automatically.</p>
+  <div class="notice success">
+    <b>Automatic numbering:</b> Numbers begin with KB, the registration year, the grade code and the next number.
+    Example: <b>KB{{ registration_year }}-F1-0001</b>. Each grade has its own ascending sequence.
+  </div>
+
   <form method="post" class="form-card wide">
-    <label>Pupil Number</label><input name="student_number" placeholder="Example: KBSS-004" required>
-    <label>Full Name</label><input name="full_name" required>
-    <label>Grade</label><select name="grade">{% for g in GRADES %}<option>{{ g }}</option>{% endfor %}</select>
-    <label>Class</label><input name="class_name" placeholder="Example: 1A, 2B, 3A, 4B, 5A, 10A, 11A or 12A" required>
-    <label>Class Teacher</label><input name="class_teacher" placeholder="Example: Mr/Ms Mwamba">
-    <label>Gender</label><select name="gender"><option>Female</option><option>Male</option></select>
-    <label>Parent/Guardian Phone</label><input name="parent_phone">
-    <button class="btn">Add Pupil</button>
+    <label>Full Name</label>
+    <input name="full_name" required maxlength="150" placeholder="Enter the pupil's full registered name">
+
+    <label>Grade/Form</label>
+    <select id="registrationGrade" name="grade" required>
+      {% for grade in GRADES %}
+        <option value="{{ grade }}" data-code="{{ grade_number_codes[grade] }}">{{ grade }}</option>
+      {% endfor %}
+    </select>
+
+    <label>Class</label>
+    <select id="registrationClass" name="class_name" required>
+      <option value="">Select class</option>
+      {% for item in class_options %}
+        <option value="{{ item.class_name }}" data-grade="{{ item.grade }}">{{ item.class_name }}</option>
+      {% endfor %}
+      <option value="__new__" data-new-class="1">Add a new class</option>
+    </select>
+
+    <div id="newClassArea" hidden>
+      <label>New Class Name</label>
+      <input id="newClassName" name="new_class_name" maxlength="40" placeholder="Example: 1A, 2B, 10A or G10-A">
+    </div>
+
+    <label>Class Teacher</label>
+    <input name="class_teacher" maxlength="150" placeholder="Leave blank to use the assigned class teacher automatically">
+
+    <label>Gender</label>
+    <select name="gender"><option>Female</option><option>Male</option></select>
+
+    <label>Parent/Guardian Phone</label>
+    <input name="parent_phone" maxlength="40">
+
+    <div class="notice" id="numberPreview">The next number will use the selected grade code.</div>
+    <button class="btn" type="submit">Register Pupil and Generate Number</button>
   </form>
+
   <h3>Registered Pupils</h3>
-  <table>
-    <tr><th>Pupil No.</th><th>Name</th><th>Grade</th><th>Class</th><th>Class Teacher</th><th>Gender</th><th>Parent Phone</th><th>Action</th></tr>
-    {% for s in students %}
-      <tr>
-        <td>{{ s.student_number }}</td><td>{{ s.full_name }}</td><td>{{ s.grade }}</td><td>{{ s.class_name }}</td><td>{{ s.class_teacher or 'Not assigned' }}</td><td>{{ s.gender }}</td><td>{{ s.parent_phone }}</td>
-        <td>
-          <form method="post" action="{{ url_for('delete_student', student_id=s.id) }}" onsubmit="return confirm('Delete this pupil? This will also delete the pupil login account and all related results.');">
-            <button class="btn danger" type="submit">Delete</button>
-          </form>
-        </td>
-      </tr>
-    {% else %}<tr><td colspan="8">No pupils registered yet.</td></tr>{% endfor %}
-  </table>
+  <div class="table-responsive">
+    <table>
+      <tr><th>Pupil No.</th><th>Name</th><th>Grade</th><th>Class</th><th>Class Teacher</th><th>Gender</th><th>Parent Phone</th><th>Actions</th></tr>
+      {% for pupil in students %}
+        <tr>
+          <td>{{ pupil.student_number }}</td>
+          <td>{{ pupil.full_name }}</td>
+          <td>{{ pupil.grade }}</td>
+          <td>{{ pupil.class_name }}</td>
+          <td>{{ pupil.class_teacher or 'Not assigned' }}</td>
+          <td>{{ pupil.gender }}</td>
+          <td>{{ pupil.parent_phone }}</td>
+          <td>
+            <a class="btn secondary" href="{{ url_for('edit_student', student_id=pupil.id) }}">Edit All Information</a>
+            <form method="post" action="{{ url_for('delete_student', student_id=pupil.id) }}" onsubmit="return confirm('Delete this pupil? This will also delete the pupil login account and all related results.');" style="display:inline-block;">
+              <button class="btn danger" type="submit">Delete</button>
+            </form>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="8">No pupils registered yet.</td></tr>
+      {% endfor %}
+    </table>
+  </div>
 </section>
+
+<script>
+(function () {
+  const grade = document.getElementById('registrationGrade');
+  const classSelect = document.getElementById('registrationClass');
+  const newClassArea = document.getElementById('newClassArea');
+  const newClassName = document.getElementById('newClassName');
+  const preview = document.getElementById('numberPreview');
+  const registrationYear = {{ registration_year|tojson }};
+
+  function updateClasses() {
+    const selectedGrade = grade.value;
+    Array.from(classSelect.options).forEach(function (option) {
+      if (!option.dataset.grade) return;
+      const visible = option.dataset.grade === selectedGrade;
+      option.hidden = !visible;
+      option.disabled = !visible;
+      if (!visible && option.selected) classSelect.value = '';
+    });
+    updatePreview();
+  }
+
+  function updatePreview() {
+    const selected = grade.options[grade.selectedIndex];
+    const code = selected ? selected.dataset.code : '';
+    preview.textContent = code
+      ? `Automatic number format: KB${registrationYear}-${code}-0001, then 0002, 0003 and onward.`
+      : 'Select a grade to see the automatic number format.';
+    const addingNew = classSelect.value === '__new__';
+    newClassArea.hidden = !addingNew;
+    newClassName.required = addingNew;
+  }
+
+  grade.addEventListener('change', updateClasses);
+  classSelect.addEventListener('change', updatePreview);
+  updateClasses();
+}());
+</script>
 {% endblock %}
