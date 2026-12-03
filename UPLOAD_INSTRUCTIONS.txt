@@ -1,7 +1,7 @@
-KAFUBU BLOCK SCHOOL PORTAL - VERSION 23
-AUTOMATIC PUPIL NUMBERS AND PARTIAL RESULTS UPDATE
+KAFUBU BLOCK SCHOOL PORTAL - VERSION 24
+ENTERED AND LOCKED RESULTS DISPLAY
 
-UPLOAD THESE SIX FILES
+UPLOAD THESE EIGHT FILES
 
 1. app.py
    GitHub location: repository root/app.py
@@ -21,15 +21,21 @@ UPLOAD THESE SIX FILES
 6. student_results.html
    GitHub location: templates/student_results.html
 
+7. pupil_results_lookup.html
+   GitHub location: templates/pupil_results_lookup.html
+
+8. result_analysis.html
+   GitHub location: templates/result_analysis.html
+
 SIMPLE UPLOAD STEPS
 
 1. Extract this ZIP file on your computer.
 2. Open your Kafubublock GitHub repository.
 3. Replace the root app.py with the new app.py.
 4. Open the templates folder in GitHub.
-5. Replace the five HTML files listed above with the new copies from this package.
+5. Replace the seven HTML files listed above with the new copies from this package.
 6. Commit the changes with this message:
-   Add automatic pupil numbers and partial result completion
+   Show entered and locked assessment results
 7. Open Render and wait for automatic deployment.
 8. If Render does not deploy, choose Manual Deploy, then Deploy latest commit.
 9. Wait until the service shows Live and refresh the website with Ctrl + F5.
@@ -58,7 +64,10 @@ NEW BEHAVIOUR
 - Midterm and End Term can be entered together or separately.
 - A mark already saved is locked against duplicate entry.
 - The missing assessment remains available and is added to the same result record.
-- Result pages and PDFs show Missing for an assessment that has not yet been entered.
+- The result-entry form detects an existing result and disables any assessment already saved.
+- A saved assessment shows Entered and Locked together with its mark.
+- A missing assessment shows Not Entered and Open.
+- Result pages, downloaded reports and analysis files show the assessment status.
 
 IMPORTANT
 

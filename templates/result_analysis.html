@@ -76,7 +76,10 @@
   <table>
     <tr><th>Pupil</th><th>Subject</th><th>Grade</th><th>Term</th><th>Year</th><th>Midterm</th><th>End Term</th><th>Average</th><th>Result Grade</th><th>Comment</th></tr>
     {% for r in rows %}
-      <tr><td>{% if r.full_name is defined %}{{ r.student_number }} - {{ r.full_name }}{% else %}{{ student.full_name if student else '' }}{% endif %}</td><td>{{ r.subject }}</td><td>{{ r.grade }}</td><td>{{ r.term }}</td><td>{{ r.academic_year }}</td><td>{{ r.midterm }}</td><td>{{ r.end_term }}</td><td>{{ r.average }}</td><td>{{ result_grade(r.average, r.grade) }}</td><td>{{ r.comment }}</td></tr>
+      <tr><td>{% if r.full_name is defined %}{{ r.student_number }} - {{ r.full_name }}{% else %}{{ student.full_name if student else '' }}{% endif %}</td><td>{{ r.subject }}</td><td>{{ r.grade }}</td><td>{{ r.term }}</td><td>{{ r.academic_year }}</td>
+        <td>{% if r.midterm_entered %}{{ r.midterm }} — Entered and Locked{% else %}Not Entered — Open{% endif %}</td>
+        <td>{% if r.end_term_entered %}{{ r.end_term }} — Entered and Locked{% else %}Not Entered — Open{% endif %}</td>
+        <td>{{ r.average }}</td><td>{{ result_grade(r.average, r.grade) }}</td><td>{{ r.comment }}</td></tr>
     {% else %}
       <tr><td colspan="11">No results available for analysis.</td></tr>
     {% endfor %}

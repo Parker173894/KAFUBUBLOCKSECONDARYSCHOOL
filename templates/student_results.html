@@ -61,8 +61,8 @@
             <td>{{ result.subject }}</td>
             <td>{{ result.term }}</td>
             <td>{{ result.academic_year }}</td>
-            <td>{{ result.midterm if result.midterm_entered else 'Missing' }}</td>
-            <td>{{ result.end_term if result.end_term_entered else 'Missing' }}</td>
+            <td>{% if result.midterm_entered %}<b>{{ result.midterm }}</b><br><small>Entered and Locked</small>{% else %}<b>Not Entered</b><br><small>Open</small>{% endif %}</td>
+            <td>{% if result.end_term_entered %}<b>{{ result.end_term }}</b><br><small>Entered and Locked</small>{% else %}<b>Not Entered</b><br><small>Open</small>{% endif %}</td>
             <td>{{ 'Complete' if result.midterm_entered and result.end_term_entered else 'Incomplete' }}</td>
             <td>{{ result.average }}%</td>
             <td>{{ result_grade(result.average, result.grade) }}</td>

@@ -12,17 +12,19 @@
       <option value="" selected disabled>Select the correct pupil</option>
       {% for s in students %}<option value="{{ s.id }}" data-grade="{{ s.grade }}">{{ s.student_number }} - {{ s.full_name }} ({{ s.grade }} {{ s.class_name }})</option>{% endfor %}
     </select>
-    <label>Subject</label><input name="subject" placeholder="Example: Mathematics" required>
+    <label>Subject</label><input id="resultSubject" name="subject" placeholder="Example: Mathematics" required>
     <label>Registered Grade/Form</label>
     <input id="selectedPupilGrade" value="Select a pupil first" readonly>
     <input id="submittedPupilGrade" name="grade" type="hidden" value="">
     <p class="hint">The grade is filled from the pupil's registration and cannot be selected manually.</p>
-    <label>Term</label><select name="term">{% for t in TERMS %}<option>{{ t }}</option>{% endfor %}</select>
-    <label>Academic Year</label><input name="academic_year" value="2026" required>
-    <label>Midterm Test Marks</label><input name="midterm" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
-    <label>End Term Marks</label><input name="end_term" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
+    <label>Term</label><select id="resultTerm" name="term">{% for t in TERMS %}<option>{{ t }}</option>{% endfor %}</select>
+    <label>Academic Year</label><input id="resultYear" name="academic_year" value="2026" required>
+    <label>Midterm Test Marks</label><input id="midtermMark" name="midterm" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
+    <small id="midtermStatus" class="hint">Not Entered — Open</small>
+    <label>End Term Marks</label><input id="endTermMark" name="end_term" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
+    <small id="endTermStatus" class="hint">Not Entered — Open</small>
     <p class="hint">Enter at least one mark. When completing a partial result later, enter only the missing assessment. The grade and teacher comment are automatic.</p>
-    <button class="btn">Save Result</button>
+    <button id="saveResultButton" class="btn">Save Result</button>
   </form>
   <h2>Results by Term</h2>
   <form method="get" class="inline-form">
@@ -36,8 +38,8 @@
       {% for r in term_results %}<tr>
         <td>{{ r.student_number }} - {{ r.full_name }}{% if r.duplicate_count > 1 %}<br><span class="notice warning">Duplicate entry</span>{% endif %}</td>
         <td>{{ r.subject }}</td><td>{{ r.grade }}</td><td>{{ r.academic_year }}</td>
-        <td>{% if r.midterm_entered %}{{ r.midterm }}{% else %}<b>Missing</b>{% endif %}</td>
-        <td>{% if r.end_term_entered %}{{ r.end_term }}{% else %}<b>Missing</b>{% endif %}</td>
+        <td>{% if r.midterm_entered %}<b>{{ r.midterm }}</b><br><small>Entered and Locked</small>{% else %}<b>Not Entered</b><br><small>Open</small>{% endif %}</td>
+        <td>{% if r.end_term_entered %}<b>{{ r.end_term }}</b><br><small>Entered and Locked</small>{% else %}<b>Not Entered</b><br><small>Open</small>{% endif %}</td>
         <td>{% if r.midterm_entered and r.end_term_entered %}Complete{% else %}Waiting for {{ 'Midterm' if not r.midterm_entered else 'End Term' }}{% endif %}</td>
         <td>{{ r.average }}%</td><td>{{ result_grade(r.average, r.grade) }}</td><td>{{ r.comment }}</td><td>{{ r.attendance_present }}/{{ r.attendance_absent }}</td>
         {% if can_correct_results %}<td><a class="mini-btn" href="{{ url_for('edit_result', result_id=r.id) }}">Edit</a><form method="post" action="{{ url_for('delete_result', result_id=r.id) }}" style="display:inline" onsubmit="return confirm('Delete this result permanently?')"><button class="mini-btn" type="submit">Delete</button></form></td>{% endif %}
@@ -52,6 +54,15 @@
     const status = document.getElementById('pupilSearchStatus');
     const gradeDisplay = document.getElementById('selectedPupilGrade');
     const gradeValue = document.getElementById('submittedPupilGrade');
+    const subject = document.getElementById('resultSubject');
+    const term = document.getElementById('resultTerm');
+    const year = document.getElementById('resultYear');
+    const midtermMark = document.getElementById('midtermMark');
+    const endTermMark = document.getElementById('endTermMark');
+    const midtermStatus = document.getElementById('midtermStatus');
+    const endTermStatus = document.getElementById('endTermStatus');
+    const saveButton = document.getElementById('saveResultButton');
+    const savedResults = {{ result_entry_statuses|tojson }};
     if (!search || !select || !status) return;
     const pupils = Array.from(select.options).map(option => ({
       value: option.value,
@@ -63,6 +74,34 @@
       const registeredGrade = option ? (option.dataset.grade || '') : '';
       gradeDisplay.value = registeredGrade || 'Select a pupil first';
       gradeValue.value = registeredGrade;
+    };
+    const normalise = value => (value || '').trim().toLowerCase().replace(/\s+/g, ' ');
+    const showAssessmentState = (input, statusElement, entered, mark) => {
+      const wasLocked = input.dataset.locked === '1';
+      if (entered) {
+        input.value = mark;
+        input.disabled = true;
+        input.dataset.locked = '1';
+        statusElement.textContent = `Entered and Locked — saved mark: ${mark}`;
+      } else {
+        if (wasLocked) input.value = '';
+        input.disabled = false;
+        input.dataset.locked = '0';
+        statusElement.textContent = 'Not Entered — Open';
+      }
+    };
+    const updateAssessmentLocks = () => {
+      const saved = savedResults.find(result =>
+        String(result.student_id) === select.value &&
+        normalise(result.subject) === normalise(subject.value) &&
+        result.term === term.value &&
+        String(result.academic_year).trim() === year.value.trim()
+      );
+      showAssessmentState(midtermMark, midtermStatus, Boolean(saved && saved.midterm_entered), saved ? saved.midterm : '');
+      showAssessmentState(endTermMark, endTermStatus, Boolean(saved && saved.end_term_entered), saved ? saved.end_term : '');
+      const bothLocked = midtermMark.disabled && endTermMark.disabled;
+      saveButton.disabled = bothLocked;
+      saveButton.textContent = bothLocked ? 'Both Assessments Already Entered' : 'Save Result';
     };
     const showPupils = () => {
       const query = search.value.trim().toLowerCase();
@@ -79,10 +118,15 @@
         ? `${matches.length} pupil${matches.length === 1 ? '' : 's'} found. Select the correct pupil below.`
         : 'No pupil found. Check the spelling or student number.';
       updateGrade();
+      updateAssessmentLocks();
     };
     search.addEventListener('input', showPupils);
-    select.addEventListener('change', updateGrade);
+    select.addEventListener('change', () => { updateGrade(); updateAssessmentLocks(); });
+    subject.addEventListener('input', updateAssessmentLocks);
+    term.addEventListener('change', updateAssessmentLocks);
+    year.addEventListener('input', updateAssessmentLocks);
     updateGrade();
+    updateAssessmentLocks();
   })();
 </script>
 {% endblock %}

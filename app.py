@@ -2810,12 +2810,18 @@ def results():
         query += ' AND results.term=?'; params.append(selected_term)
     query += ' ORDER BY results.term, results.academic_year DESC, students.full_name, results.subject, results.entered_at DESC'
     rows=conn.execute(query, params).fetchall()
+    saved_result_rows = conn.execute('''SELECT student_id, subject, term, academic_year,
+                                               midterm, end_term,
+                                               midterm_entered, end_term_entered
+                                        FROM results ORDER BY id''').fetchall()
+    result_entry_statuses = [dict(row) for row in saved_result_rows]
     conn.close()
     result_sections=[(term, [row for row in rows if row['term'] == term]) for term in TERMS]
     can_correct_results=session.get('role') in ['headteacher','deputy_headteacher','hr'] or session.get('role') in ROLE_TO_DEPT
     return render_template('results.html', students=students_list, results=rows, result_sections=result_sections,
                            selected_grade=selected_grade, selected_term=selected_term,
-                           can_correct_results=can_correct_results)
+                           can_correct_results=can_correct_results,
+                           result_entry_statuses=result_entry_statuses)
 
 @app.route('/edit-result/<int:result_id>', methods=['GET','POST'])
 @login_required
@@ -3010,8 +3016,8 @@ def download_result_analysis():
         writer.writerow([
             r['student_number'], r['full_name'], r['class_name'], r['grade'], r['subject'],
             r['term'], r['academic_year'],
-            r['midterm'] if r['midterm_entered'] else 'Missing',
-            r['end_term'] if r['end_term_entered'] else 'Missing',
+            f"{r['midterm']} (Entered and Locked)" if r['midterm_entered'] else 'Not Entered (Open)',
+            f"{r['end_term']} (Entered and Locked)" if r['end_term_entered'] else 'Not Entered (Open)',
             r['total'], r['average'], result_grade(r['average'], r['grade']),
             r['comment'], r['entered_by'],
         ])
@@ -3339,8 +3345,8 @@ def download_class_results_pdf():
             if row['result_id']:
                 result_rows.append(row)
                 subject = row['subject'] or ''
-                midterm = row['midterm'] if row['midterm_entered'] else 'Missing'
-                end_term = row['end_term'] if row['end_term_entered'] else 'Missing'
+                midterm = f"{row['midterm']} (Entered)" if row['midterm_entered'] else 'Not Entered'
+                end_term = f"{row['end_term']} (Entered)" if row['end_term_entered'] else 'Not Entered'
                 average = row['average']
                 grade_text = result_grade(average, selected_grade)
                 comment = row['comment'] or automatic_result_comment(average)
@@ -3490,8 +3496,8 @@ def download_my_result_pdf():
         attendance_text = f"{r['attendance_present']}P/{r['attendance_absent']}A ({attendance_percentage(r['attendance_present'], r['attendance_absent'])}%)"
         data.append([
             r['subject'], r['term'], r['academic_year'],
-            str(r['midterm']) if r['midterm_entered'] else 'Missing',
-            str(r['end_term']) if r['end_term_entered'] else 'Missing',
+            f"{r['midterm']} (Entered)" if r['midterm_entered'] else 'Not Entered',
+            f"{r['end_term']} (Entered)" if r['end_term_entered'] else 'Not Entered',
             str(r['average']), result_grade(r['average'], r['grade']), attendance_text,
             Paragraph(r['comment'] or '', normal),
         ])
