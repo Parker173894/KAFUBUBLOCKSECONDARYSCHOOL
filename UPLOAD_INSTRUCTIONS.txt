@@ -1,5 +1,11 @@
-KAFUBU BLOCK SCHOOL PORTAL - VERSION 24
-ENTERED AND LOCKED RESULTS DISPLAY
+KAFUBU BLOCK SCHOOL PORTAL - VERSION 25
+PUPIL NUMBER ASCENDING ORDER
+
+IF VERSION 24 IS ALREADY INSTALLED
+
+Upload and replace only app.py in the GitHub repository root.
+
+FOR A COMPLETE UPDATE
 
 UPLOAD THESE EIGHT FILES
 
@@ -68,6 +74,9 @@ NEW BEHAVIOUR
 - A saved assessment shows Entered and Locked together with its mark.
 - A missing assessment shows Not Entered and Open.
 - Result pages, downloaded reports and analysis files show the assessment status.
+- Pupil lists are arranged by pupil/student number in ascending order.
+- The same ascending order is used for pupil records, result entry, result searches,
+  attendance lists, HR records, Excel downloads and class-result PDF downloads.
 
 IMPORTANT
 

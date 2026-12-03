@@ -2128,7 +2128,7 @@ def students():
                                OR grade LIKE ? OR class_name LIKE ?)'''
             search_word = f'%{word}%'
             pupil_params.extend([search_word, search_word, search_word, search_word])
-    pupil_query += ' ORDER BY grade, class_name, full_name'
+    pupil_query += ' ORDER BY student_number COLLATE NOCASE ASC'
     rows = conn.execute(pupil_query, pupil_params).fetchall()
     class_options = pupil_class_options(conn)
     conn.close()
@@ -2351,7 +2351,7 @@ def student_records():
         query += ' AND grade=?'; params.append(selected_grade)
     if selected_class:
         query += ' AND class_name=?'; params.append(selected_class)
-    query += ' ORDER BY grade, class_name, full_name'
+    query += ' ORDER BY student_number COLLATE NOCASE ASC'
     students_rows = conn.execute(query, params).fetchall()
 
     total_students = conn.execute('SELECT COUNT(*) AS total FROM students').fetchone()['total']
@@ -2410,7 +2410,7 @@ def hr_records():
     if selected_grade:
         pupil_query += ' AND grade=?'
         pupil_params.append(selected_grade)
-    pupil_query += ' ORDER BY grade, class_name, full_name'
+    pupil_query += ' ORDER BY student_number COLLATE NOCASE ASC'
     pupils = conn.execute(pupil_query, pupil_params).fetchall()
 
     recent_grade_changes = conn.execute('''
@@ -2522,7 +2522,7 @@ def hr_change_grade_bulk():
 
     conn = get_db()
     pupils = conn.execute(
-        'SELECT * FROM students WHERE grade=? ORDER BY class_name, full_name',
+        'SELECT * FROM students WHERE grade=? ORDER BY student_number COLLATE NOCASE ASC',
         (current_grade,)
     ).fetchall()
     if not pupils:
@@ -2596,7 +2596,7 @@ def download_student_records_excel():
         query += ' AND grade=?'; params.append(selected_grade)
     if selected_class:
         query += ' AND class_name=?'; params.append(selected_class)
-    query += ' ORDER BY grade, class_name, full_name'
+    query += ' ORDER BY student_number COLLATE NOCASE ASC'
     rows = conn.execute(query, params).fetchall()
     total_students = conn.execute('SELECT COUNT(*) AS total FROM students').fetchone()['total']
     grade_summary = conn.execute('SELECT grade, COUNT(*) AS total FROM students GROUP BY grade ORDER BY grade').fetchall()
@@ -2792,7 +2792,7 @@ def results():
         return redirect(url_for('results', grade=grade, term=term))
     selected_grade=request.args.get('grade','')
     selected_term=request.args.get('term','')
-    students_list=conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
+    students_list=conn.execute('SELECT * FROM students ORDER BY student_number COLLATE NOCASE ASC').fetchall()
     query='''SELECT results.*, students.full_name, students.student_number, students.class_name,
                     (SELECT COUNT(*) FROM results duplicate_result
                      WHERE duplicate_result.student_id=results.student_id
@@ -2808,7 +2808,7 @@ def results():
         query += ' AND results.grade=?'; params.append(selected_grade)
     if selected_term:
         query += ' AND results.term=?'; params.append(selected_term)
-    query += ' ORDER BY results.term, results.academic_year DESC, students.full_name, results.subject, results.entered_at DESC'
+    query += ' ORDER BY results.term, results.academic_year DESC, students.student_number COLLATE NOCASE ASC, results.subject, results.entered_at DESC'
     rows=conn.execute(query, params).fetchall()
     saved_result_rows = conn.execute('''SELECT student_id, subject, term, academic_year,
                                                midterm, end_term,
@@ -2886,7 +2886,7 @@ def student_results():
                 student_query += ' AND (full_name LIKE ? OR student_number LIKE ?)'
                 search_term = f'%{search_word}%'
                 student_params.extend([search_term, search_term])
-        student_query += ' ORDER BY grade, class_name, full_name'
+        student_query += ' ORDER BY student_number COLLATE NOCASE ASC'
         students_list=conn.execute(student_query, student_params).fetchall()
         student = conn.execute('SELECT * FROM students WHERE id=?', (selected_student_id,)).fetchone() if selected_student_id else None
         rows = get_student_result_rows(conn, selected_student_id) if selected_student_id else []
@@ -2963,7 +2963,7 @@ def result_analysis():
     if session.get('role') not in ['teacher','headteacher','deputy_headteacher','hr'] and not session.get('role','').startswith('hod_'):
         conn.close(); flash('You are not allowed to access result analysis.', 'danger'); return redirect(url_for('dashboard'))
 
-    students_list = conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
+    students_list = conn.execute('SELECT * FROM students ORDER BY student_number COLLATE NOCASE ASC').fetchall()
     query = """SELECT results.*, students.full_name, students.student_number, students.class_name
                FROM results JOIN students ON results.student_id=students.id WHERE 1=1"""
     params = []
@@ -2975,7 +2975,7 @@ def result_analysis():
         query += ' AND results.term=?'; params.append(selected_term)
     if selected_year:
         query += ' AND results.academic_year=?'; params.append(selected_year)
-    query += ' ORDER BY results.academic_year DESC, results.term, students.full_name, results.subject'
+    query += ' ORDER BY results.academic_year DESC, results.term, students.student_number COLLATE NOCASE ASC, results.subject'
     rows = conn.execute(query, params).fetchall()
     selected_student = conn.execute('SELECT * FROM students WHERE id=?', (selected_student_id,)).fetchone() if selected_student_id else None
     analysis = analyse_results(rows)
@@ -3005,7 +3005,7 @@ def download_result_analysis():
         query += ' AND results.term=?'; params.append(selected_term)
     if selected_year:
         query += ' AND results.academic_year=?'; params.append(selected_year)
-    query += ' ORDER BY results.grade, students.full_name, results.subject'
+    query += ' ORDER BY students.student_number COLLATE NOCASE ASC, results.subject'
     rows = conn.execute(query, params).fetchall()
     conn.close()
 
@@ -3121,7 +3121,7 @@ def class_attendance():
         query += ' AND grade=?'; params.append(selected_grade)
     if selected_class:
         query += ' AND class_name=?'; params.append(selected_class)
-    query += ' ORDER BY grade, class_name, full_name'
+    query += ' ORDER BY student_number COLLATE NOCASE ASC'
     pupils = conn.execute(query, params).fetchall()
     allowed_ids = {str(p['id']) for p in pupils}
     if request.method == 'POST':
@@ -3261,7 +3261,7 @@ def download_class_results_pdf():
         placeholders = ','.join('?' for _ in permitted_classes)
         query += f' AND students.class_name IN ({placeholders})'
         params.extend(permitted_classes)
-    query += ' ORDER BY students.class_name, students.full_name, results.subject'
+    query += ' ORDER BY students.student_number COLLATE NOCASE ASC, results.subject'
     rows = conn.execute(query, params).fetchall()
 
     if not rows:
