@@ -1,85 +1,49 @@
-KAFUBU BLOCK SCHOOL PORTAL - VERSION 25
-PUPIL NUMBER ASCENDING ORDER
+KAFUBU BLOCK SECONDARY SCHOOL PORTAL — VERSION 26
+THREE-MINUTE INACTIVITY LOGOUT AND DEVELOPER ACCESS
 
-IF VERSION 24 IS ALREADY INSTALLED
+IF VERSION 24 OR 25 IS ALREADY INSTALLED
 
-Upload and replace only app.py in the GitHub repository root.
+1. Extract this ZIP. Open the folder inside it.
+2. In your existing GitHub repository, replace app.py at the repository root.
+3. Add developer_access.html inside the existing templates folder.
+4. Add session-idle.js inside static/js. Create the js folder inside static
+   if it is not already there. The final path must be static/js/session-idle.js.
+5. Commit those three files. Let your existing Render service deploy the commit.
+6. After deployment, sign in again. Sessions from the previous version end
+   once. User accounts, passwords and school records are retained.
 
-FOR A COMPLETE UPDATE
+If upgrading from before Version 24, also replace the seven other supplied HTML
+files in templates to carry forward the latest pupil-record and result pages.
+If this is a fresh installation, set up the full portal first; this is an update.
 
-UPLOAD THESE EIGHT FILES
+Do not replace templates/base.html, upload school.db, or change the Render disk
+or DATA_DIR. Use Backup Center to make a backup before installing the update.
 
-1. app.py
-   GitHub location: repository root/app.py
+HOW THE INACTIVITY LOGOUT WORKS
 
-2. students.html
-   GitHub location: templates/students.html
+Every signed-in account is signed out after three minutes without activity.
+Typing, clicking, moving the pointer, scrolling or touching the page counts
+as activity. Automatic checks and background pictures do not. A warning
+appears before the deadline with a Stay Signed In button. Save any entries
+before leaving the computer: work not submitted before timeout is not saved.
 
-3. edit_student.html
-   GitHub location: templates/edit_student.html
+HOW TO USE YOUR OWN DEVELOPER LOGIN
 
-4. results.html
-   GitHub location: templates/results.html
+1. The Headteacher signs in using their own account. They should not share it.
+2. From the Headteacher Dashboard, open Manage Developer Access. The direct
+   path on the portal is /manage-developers.
+3. Enter the developer's name and a unique username, and confirm the action
+   with the Headteacher's current password. The portal generates a temporary
+   developer password. Give it privately to the developer.
+4. Sign out of the management account or use a separate browser window with
+   its own sign-in. Open Developer Login (the path is /developer-login).
+5. Sign in with the developer credentials and set a new private password.
+6. Use the Developer Portal to check the running release, site health and
+   public pages. The account does not grant access to pupil, staff, results,
+   backup or management functions. The Headteacher can reset or disable it.
 
-5. edit_result.html
-   GitHub location: templates/edit_result.html
-
-6. student_results.html
-   GitHub location: templates/student_results.html
-
-7. pupil_results_lookup.html
-   GitHub location: templates/pupil_results_lookup.html
-
-8. result_analysis.html
-   GitHub location: templates/result_analysis.html
-
-SIMPLE UPLOAD STEPS
-
-1. Extract this ZIP file on your computer.
-2. Open your Kafubublock GitHub repository.
-3. Replace the root app.py with the new app.py.
-4. Open the templates folder in GitHub.
-5. Replace the seven HTML files listed above with the new copies from this package.
-6. Commit the changes with this message:
-   Show entered and locked assessment results
-7. Open Render and wait for automatic deployment.
-8. If Render does not deploy, choose Manual Deploy, then Deploy latest commit.
-9. Wait until the service shows Live and refresh the website with Ctrl + F5.
-
-UPGRADE OLD PUPIL NUMBERS
-
-1. Before changing old numbers, create a manual backup from Backup Center.
-2. Log in as Headteacher, Deputy Headteacher or HR.
-3. Open Pupil Registration and Records.
-4. Click Upgrade Old Pupil Numbers once.
-5. Confirm the message.
-
-Old numbers will become numbers such as KB2025-F1-0001. The year comes from the
-pupil's original registration date. Results and attendance remain linked. The pupil
-login username changes to follow the new number, but the password does not change.
-
-NEW BEHAVIOUR
-
-- New pupils automatically receive the next number for their selected grade.
-- When an authorised person changes a pupil's grade, the pupil automatically receives
-  the next number for the new grade.
-- The pupil list can be searched by name, number, grade or class before editing.
-- On result entry, the pupil's registered grade appears automatically and cannot be
-  selected manually.
-- A wrong or changed grade submitted to the server is refused.
-- Midterm and End Term can be entered together or separately.
-- A mark already saved is locked against duplicate entry.
-- The missing assessment remains available and is added to the same result record.
-- The result-entry form detects an existing result and disables any assessment already saved.
-- A saved assessment shows Entered and Locked together with its mark.
-- A missing assessment shows Not Entered and Open.
-- Result pages, downloaded reports and analysis files show the assessment status.
-- Pupil lists are arranged by pupil/student number in ascending order.
-- The same ascending order is used for pupil records, result entry, result searches,
-  attendance lists, HR records, Excel downloads and class-result PDF downloads.
-
-IMPORTANT
-
-- Do not upload or replace school.db.
-- Do not delete or detach the Render persistent disk.
-- Keep DATA_DIR=/var/data and BACKUP_DIR=/var/data/backups.
+To edit and publish code, use your own GitHub account with permission to
+contribute to the repository, and your own authorised Render account when
+deployment management is needed. These permissions are separate from school
+portal logins. For testing school workflows, use sample data on a separate
+test installation.

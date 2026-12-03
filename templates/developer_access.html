@@ -1,0 +1,93 @@
+{% extends 'base.html' %}
+{% block title %}Developer Access – Kafubu Block Secondary School{% endblock %}
+{% block content %}
+{% if mode == 'login' %}
+<section class="auth">
+  <form method="post" class="form-card wide-card">
+    <h2>Developer Login</h2>
+    <p>Use the separate developer account issued by the Headteacher.</p>
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label for="developer-username">Developer Username</label>
+    <input id="developer-username" name="username" required autocomplete="username" maxlength="50">
+    <label for="developer-password">Password</label>
+    <input id="developer-password" name="password" type="password" required autocomplete="current-password">
+    <button type="submit" class="btn">Sign In</button>
+    <a class="btn secondary" href="{{ url_for('index') }}">School Website</a>
+  </form>
+</section>
+{% elif mode == 'password' %}
+<section class="auth">
+  <form method="post" class="form-card wide-card">
+    <h2>{% if forced %}Create Your Private Developer Password{% else %}Change Developer Password{% endif %}</h2>
+    <p>Use at least 12 characters, including uppercase and lowercase letters and a number.</p>
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label for="developer-current-password">Current or Temporary Password</label>
+    <input id="developer-current-password" name="current_password" type="password" required autocomplete="current-password">
+    <label for="developer-new-password">New Password</label>
+    <input id="developer-new-password" name="new_password" type="password" minlength="12" required autocomplete="new-password">
+    <label for="developer-confirm-password">Confirm New Password</label>
+    <input id="developer-confirm-password" name="confirm_password" type="password" minlength="12" required autocomplete="new-password">
+    <button type="submit" class="btn">Save New Password</button>
+  </form>
+</section>
+{% elif mode == 'portal' %}
+<section class="page">
+  <h2>Developer Portal</h2>
+  <p>Signed in as {{ session.full_name }}. This account can check the running version and site health. It cannot open pupil records, results, HR documents, or administration tools.</p>
+  <div class="card">
+    <h3>Portal Version {{ version }}</h3>
+    <p>Develop and deploy updates using your own authorised GitHub and Render accounts. Test school workflows on a separate installation with sample data.</p>
+    <a class="btn" href="{{ url_for('health') }}">Check Site Health</a>
+    <a class="btn secondary" href="{{ url_for('index') }}">View School Website</a>
+    <a class="btn secondary" href="{{ url_for('change_password') }}">Change My Password</a>
+  </div>
+</section>
+{% elif mode == 'manage' %}
+<section class="page">
+  <h2>Manage Developer Access</h2>
+  <p>Issue a named account for checking the running site. Developer accounts do not have access to school records or administration tools.</p>
+
+  {% if issued_password %}
+    <div class="notice success" role="status">
+      <h3>Developer Sign-In Details</h3>
+      <p><b>Username:</b> <code>{{ issued_username }}</code></p>
+      <p><b>Temporary Password:</b> <code id="issued-developer-password">{{ issued_password }}</code></p>
+      <p>Give these details privately to the developer. This password is shown once; the developer must replace it at first sign-in.</p>
+    </div>
+  {% endif %}
+
+  <form method="post" class="form-card wide">
+    <h3>Create a Developer Account</h3>
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <label for="new-developer-name">Full Name</label>
+    <input id="new-developer-name" name="full_name" type="text" required maxlength="120">
+    <label for="new-developer-username">Developer Username</label>
+    <input id="new-developer-username" name="username" required minlength="3" maxlength="50" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{2,49}" autocomplete="off">
+    <label for="head-password-create">Your Headteacher Password</label>
+    <input id="head-password-create" name="current_password" type="password" required autocomplete="current-password">
+    <button class="btn" type="submit" name="action" value="create">Create Developer Account</button>
+  </form>
+
+  <h3>Developer Accounts</h3>
+  {% for account in developers %}
+    <div class="card">
+      <h4>{{ account.full_name }} ({{ account.username }})</h4>
+      <p>{% if not account.is_active %}Disabled{% elif account.must_change_password %}Temporary password issued{% else %}Active{% endif %}</p>
+      <form method="post" class="inline-form">
+        <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="developer_id" value="{{ account.id }}">
+        <label for="head-password-{{ account.id }}">Your Headteacher Password</label>
+        <input id="head-password-{{ account.id }}" name="current_password" type="password" required autocomplete="current-password">
+        <button class="btn secondary" type="submit" name="action" value="reset">{% if account.is_active %}Issue New Temporary Password{% else %}Restore Access with a New Password{% endif %}</button>
+        {% if account.is_active %}
+          <button class="btn danger" type="submit" name="action" value="disable">Disable and Sign Out</button>
+        {% endif %}
+      </form>
+    </div>
+  {% else %}
+    <p>No developer accounts have been issued.</p>
+  {% endfor %}
+  <p><a class="btn secondary" href="{{ url_for('dashboard') }}">Back to Headteacher Dashboard</a></p>
+</section>
+{% endif %}
+{% endblock %}
