@@ -7,6 +7,15 @@
     <b>Automatic numbering:</b> Numbers begin with KB, the registration year, the grade code and the next number.
     Example: <b>KB{{ registration_year }}-F1-0001</b>. Each grade has its own ascending sequence.
   </div>
+  {% if session.role in ['headteacher', 'deputy_headteacher', 'hr'] %}
+  <div class="card">
+    <h3>Upgrade Old Pupil Numbers</h3>
+    <p>Use this once to give legacy pupils the current KB-year-grade-number format. Existing results and attendance remain connected.</p>
+    <form method="post" action="{{ url_for('migrate_pupil_numbers') }}" onsubmit="return confirm('Upgrade all old or wrong-grade pupil numbers now? Pupil login usernames will also change, but passwords will remain the same.');">
+      <button class="btn secondary" type="submit">Upgrade Old Pupil Numbers</button>
+    </form>
+  </div>
+  {% endif %}
 
   <form method="post" class="form-card wide">
     <label>Full Name</label>
@@ -46,7 +55,13 @@
     <button class="btn" type="submit">Register Pupil and Generate Number</button>
   </form>
 
-  <h3>Registered Pupils</h3>
+  <h3>Find and Edit a Pupil</h3>
+  <form method="get" class="inline-form">
+    <input type="search" name="q" value="{{ search }}" placeholder="Search name, pupil number, grade or class" aria-label="Search pupils">
+    <button class="btn" type="submit">Search</button>
+    {% if search %}<a class="btn secondary" href="{{ url_for('students') }}">Show All</a>{% endif %}
+  </form>
+  {% if search %}<p><b>{{ students|length }}</b> matching pupil(s) found.</p>{% endif %}
   <div class="table-responsive">
     <table>
       <tr><th>Pupil No.</th><th>Name</th><th>Grade</th><th>Class</th><th>Class Teacher</th><th>Gender</th><th>Parent Phone</th><th>Actions</th></tr>
@@ -67,7 +82,7 @@
           </td>
         </tr>
       {% else %}
-        <tr><td colspan="8">No pupils registered yet.</td></tr>
+        <tr><td colspan="8">No matching pupil was found.</td></tr>
       {% endfor %}
     </table>
   </div>

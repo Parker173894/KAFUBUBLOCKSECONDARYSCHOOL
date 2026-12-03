@@ -1,4 +1,5 @@
 import os
+import re
 import sqlite3
 import csv
 import secrets
@@ -304,6 +305,9 @@ def init_db():
         test1 REAL DEFAULT 0,
         test2 REAL DEFAULT 0,
         end_term REAL DEFAULT 0,
+        midterm REAL DEFAULT 0,
+        midterm_entered INTEGER NOT NULL DEFAULT 0,
+        end_term_entered INTEGER NOT NULL DEFAULT 0,
         total REAL DEFAULT 0,
         average REAL DEFAULT 0,
         comment TEXT,
@@ -321,6 +325,17 @@ def init_db():
                      WHEN average>=50 THEN 'Good performance'
                      WHEN average>=40 THEN 'Can do better'
                      ELSE 'Fail' END''')
+    if not column_exists(c, 'results', 'midterm_entered'):
+        c.execute('ALTER TABLE results ADD COLUMN midterm_entered INTEGER NOT NULL DEFAULT 0')
+        # Older versions stored a blank assessment as zero, so a positive score is
+        # the safest evidence that the assessment was deliberately entered. A real
+        # zero can be entered once again and is then permanently marked as entered.
+        c.execute('''UPDATE results SET midterm_entered=CASE
+                     WHEN COALESCE(midterm,0)<>0 THEN 1 ELSE 0 END''')
+    if not column_exists(c, 'results', 'end_term_entered'):
+        c.execute('ALTER TABLE results ADD COLUMN end_term_entered INTEGER NOT NULL DEFAULT 0')
+        c.execute('''UPDATE results SET end_term_entered=CASE
+                     WHEN COALESCE(end_term,0)<>0 THEN 1 ELSE 0 END''')
     c.execute('''CREATE TABLE IF NOT EXISTS attendance (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         student_id INTEGER NOT NULL,
@@ -795,19 +810,17 @@ def next_pupil_number(conn, grade, registration_year):
            WHERE registration_year=? AND grade=?''',
         (registration_year, grade),
     ).fetchone()
-    if sequence:
-        next_number = int(sequence['last_number']) + 1
-    else:
-        highest_existing = 0
-        existing_numbers = conn.execute(
-            'SELECT student_number FROM students WHERE student_number LIKE ?',
-            (f'{prefix}%',),
-        ).fetchall()
-        for existing in existing_numbers:
-            suffix = (existing['student_number'] or '')[len(prefix):]
-            if suffix.isdigit():
-                highest_existing = max(highest_existing, int(suffix))
-        next_number = highest_existing + 1
+    highest_existing = 0
+    existing_numbers = conn.execute(
+        'SELECT student_number FROM students WHERE student_number LIKE ?',
+        (f'{prefix}%',),
+    ).fetchall()
+    for existing in existing_numbers:
+        suffix = (existing['student_number'] or '')[len(prefix):]
+        if suffix.isdigit():
+            highest_existing = max(highest_existing, int(suffix))
+    last_reserved = int(sequence['last_number']) if sequence else 0
+    next_number = max(last_reserved, highest_existing) + 1
     conn.execute(
         '''INSERT INTO pupil_number_sequences(registration_year, grade, last_number)
            VALUES(?,?,?)
@@ -816,6 +829,78 @@ def next_pupil_number(conn, grade, registration_year):
         (registration_year, grade, next_number),
     )
     return f'{prefix}{next_number:04d}'
+
+
+def pupil_registration_year(student):
+    """Keep the pupil's original registration year when a number is upgraded."""
+    number_match = re.match(r'^KB(\d{4})-', (student['student_number'] or '').strip(), re.IGNORECASE)
+    if number_match:
+        return int(number_match.group(1))
+    date_match = re.match(r'^(\d{4})', (student['created_at'] or '').strip())
+    if date_match:
+        return int(date_match.group(1))
+    return datetime.now().year
+
+
+def pupil_number_matches_grade(student_number, grade):
+    grade_code = GRADE_NUMBER_CODES.get(grade)
+    if not grade_code:
+        return False
+    pattern = rf'^KB\d{{4}}-{re.escape(grade_code)}-\d{{4,}}$'
+    return bool(re.fullmatch(pattern, (student_number or '').strip(), re.IGNORECASE))
+
+
+def available_pupil_username(conn, student_number, excluded_user_id=None):
+    """Build a unique pupil login name from an automatically generated number."""
+    username = pupil_username_from_number(student_number)
+    base_username = username[:44]
+    suffix = 2
+    while True:
+        if excluded_user_id:
+            used = conn.execute(
+                'SELECT 1 FROM users WHERE id<>? AND lower(username)=lower(?)',
+                (excluded_user_id, username),
+            ).fetchone()
+        else:
+            used = conn.execute(
+                'SELECT 1 FROM users WHERE lower(username)=lower(?)',
+                (username,),
+            ).fetchone()
+        if not used:
+            return username
+        username = f'{base_username}pupil{suffix}'
+        suffix += 1
+
+
+def replace_pupil_number(conn, student, new_student_number):
+    """Change a pupil number and every live identity reference in one transaction."""
+    old_student_number = student['student_number']
+    if old_student_number == new_student_number:
+        return None
+    linked_user = conn.execute(
+        "SELECT * FROM users WHERE role='student' AND student_number=? LIMIT 1",
+        (old_student_number,),
+    ).fetchone()
+    conn.execute(
+        'UPDATE students SET student_number=? WHERE id=?',
+        (new_student_number, student['id']),
+    )
+    new_username = None
+    if linked_user:
+        new_username = available_pupil_username(conn, new_student_number, linked_user['id'])
+        conn.execute(
+            'UPDATE users SET username=?, student_number=? WHERE id=?',
+            (new_username, new_student_number, linked_user['id']),
+        )
+    conn.execute(
+        'UPDATE result_download_logs SET student_number=? WHERE student_id=?',
+        (new_student_number, student['id']),
+    )
+    conn.execute(
+        'UPDATE student_grade_changes SET student_number=? WHERE student_id=?',
+        (new_student_number, student['id']),
+    )
+    return new_username
 
 
 def password_is_strong(password):
@@ -1031,10 +1116,29 @@ def sync_staff_return_profile(conn, user_id, full_name, phone, email, address, p
     ))
 
 
-def calc_result(midterm, end_term):
-    total = float(midterm or 0) + float(end_term or 0)
-    average = total / 2 if total else 0
+def calc_result(midterm, end_term, midterm_entered=True, end_term_entered=True):
+    entered_marks = []
+    if midterm_entered:
+        entered_marks.append(float(midterm or 0))
+    if end_term_entered:
+        entered_marks.append(float(end_term or 0))
+    total = sum(entered_marks)
+    average = total / len(entered_marks) if entered_marks else 0
     return round(total, 2), round(average, 2)
+
+
+def optional_result_mark(field_name, label):
+    """Return None for an assessment left blank, while accepting a genuine zero."""
+    raw_value = request.form.get(field_name, '').strip()
+    if raw_value == '':
+        return None, ''
+    try:
+        mark = float(raw_value)
+    except ValueError:
+        return None, f'{label} must be a number between 0 and 100.'
+    if mark < 0 or mark > 100:
+        return None, f'{label} must be between 0 and 100.'
+    return round(mark, 2), ''
 
 
 def result_grade(mark, grade):
@@ -2014,12 +2118,62 @@ def students():
         )
         return redirect(url_for('students'))
 
+    search = request.args.get('q', '').strip()[:100]
     conn = get_db()
-    rows = conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
+    pupil_query = 'SELECT * FROM students WHERE 1=1'
+    pupil_params = []
+    if search:
+        for word in search.split():
+            pupil_query += ''' AND (full_name LIKE ? OR student_number LIKE ?
+                               OR grade LIKE ? OR class_name LIKE ?)'''
+            search_word = f'%{word}%'
+            pupil_params.extend([search_word, search_word, search_word, search_word])
+    pupil_query += ' ORDER BY grade, class_name, full_name'
+    rows = conn.execute(pupil_query, pupil_params).fetchall()
     class_options = pupil_class_options(conn)
     conn.close()
     return render_template('students.html', students=rows, class_options=class_options,
-                           registration_year=datetime.now().year, grade_number_codes=GRADE_NUMBER_CODES)
+                           registration_year=datetime.now().year, grade_number_codes=GRADE_NUMBER_CODES,
+                           search=search)
+
+
+@app.route('/migrate-pupil-numbers', methods=['POST'])
+@login_required
+@roles_required('headteacher', 'deputy_headteacher', 'hr')
+def migrate_pupil_numbers():
+    """Move legacy/wrong-grade pupil numbers to the current automatic format."""
+    conn = get_db()
+    changed = 0
+    try:
+        conn.execute('BEGIN IMMEDIATE')
+        pupils = conn.execute('SELECT * FROM students ORDER BY created_at, id').fetchall()
+        for pupil in pupils:
+            if pupil['grade'] not in GRADE_NUMBER_CODES:
+                continue
+            if pupil_number_matches_grade(pupil['student_number'], pupil['grade']):
+                # next_pupil_number also examines these existing numbers, so no
+                # explicit sequence update is needed for an already current pupil.
+                continue
+            new_number = next_pupil_number(conn, pupil['grade'], pupil_registration_year(pupil))
+            replace_pupil_number(conn, pupil, new_number)
+            changed += 1
+        conn.commit()
+    except sqlite3.Error:
+        conn.rollback()
+        app.logger.exception('Legacy pupil number migration failed')
+        conn.close()
+        flash('Pupil numbers could not be upgraded. No partial changes were saved.', 'danger')
+        return redirect(url_for('students'))
+    conn.close()
+    if changed:
+        flash(
+            f'{changed} old pupil number(s) were upgraded successfully. '
+            'Their pupil-login usernames now follow the new numbers; passwords were not changed.',
+            'success',
+        )
+    else:
+        flash('All pupil numbers already follow the current automatic format.', 'info')
+    return redirect(url_for('students'))
 
 
 @app.route('/edit-student/<int:student_id>', methods=['GET', 'POST'])
@@ -2036,7 +2190,6 @@ def edit_student(student_id):
 
     if request.method == 'POST':
         old_student_number = student['student_number']
-        student_number = ' '.join(request.form.get('student_number', '').split())[:40].upper()
         full_name = ' '.join(request.form.get('full_name', '').split())[:150]
         grade = request.form.get('grade', '').strip()
         selected_class = request.form.get('class_name', '').strip()
@@ -2049,9 +2202,9 @@ def edit_student(student_id):
         gender = request.form.get('gender', '').strip()
         parent_phone = request.form.get('parent_phone', '').strip()[:40]
 
-        if not student_number or not full_name or not class_name:
+        if not full_name or not class_name:
             conn.close()
-            flash('Pupil number, full name and class are required.', 'warning')
+            flash('Pupil full name and class are required.', 'warning')
             return redirect(url_for('edit_student', student_id=student_id))
         if grade not in GRADES:
             conn.close()
@@ -2059,16 +2212,6 @@ def edit_student(student_id):
             return redirect(url_for('edit_student', student_id=student_id))
         if gender not in {'Female', 'Male', ''}:
             gender = ''
-
-        duplicate = conn.execute(
-            '''SELECT id, full_name FROM students WHERE id<>?
-               AND lower(trim(student_number))=lower(?) LIMIT 1''',
-            (student_id, student_number),
-        ).fetchone()
-        if duplicate:
-            conn.close()
-            flash(f'That pupil number is already used by {duplicate["full_name"]}.', 'warning')
-            return redirect(url_for('edit_student', student_id=student_id))
 
         if not class_teacher:
             assignment = conn.execute(
@@ -2079,40 +2222,38 @@ def edit_student(student_id):
             if assignment:
                 class_teacher = assignment['teacher_name']
 
-        linked_user = conn.execute(
-            "SELECT * FROM users WHERE role='student' AND student_number=? LIMIT 1",
-            (old_student_number,),
-        ).fetchone()
         temporary_password = None
+        student_number = old_student_number
+        number_changed = False
         try:
+            conn.execute('BEGIN IMMEDIATE')
+            # The number is controlled by the selected grade. When HR or another
+            # authorised editor changes the grade, reserve the next number in the
+            # destination grade while preserving the original registration year.
+            if grade != student['grade'] or not pupil_number_matches_grade(old_student_number, grade):
+                student_number = next_pupil_number(conn, grade, pupil_registration_year(student))
+                replace_pupil_number(conn, student, student_number)
+                number_changed = True
+
             conn.execute(
-                '''UPDATE students SET student_number=?, full_name=?, grade=?, class_name=?,
+                '''UPDATE students SET full_name=?, grade=?, class_name=?,
                    gender=?, parent_phone=?, class_teacher=? WHERE id=?''',
-                (student_number, full_name, grade, class_name, gender, parent_phone,
+                (full_name, grade, class_name, gender, parent_phone,
                  class_teacher, student_id),
             )
+            linked_user = conn.execute(
+                "SELECT * FROM users WHERE role='student' AND student_number=? LIMIT 1",
+                (student_number,),
+            ).fetchone()
             if linked_user:
-                username = pupil_username_from_number(student_number)
-                base_username = username[:44]
-                suffix = 2
-                while conn.execute(
-                    'SELECT 1 FROM users WHERE id<>? AND lower(username)=lower(?)',
-                    (linked_user['id'], username),
-                ).fetchone():
-                    username = f'{base_username}pupil{suffix}'
-                    suffix += 1
+                username = available_pupil_username(conn, student_number, linked_user['id'])
                 conn.execute(
                     '''UPDATE users SET username=?, full_name=?, phone=?, student_number=?, is_active=1
                        WHERE id=?''',
                     (username, full_name, parent_phone, student_number, linked_user['id']),
                 )
             else:
-                username = pupil_username_from_number(student_number)
-                base_username = username[:44]
-                suffix = 2
-                while conn.execute('SELECT 1 FROM users WHERE lower(username)=lower(?)', (username,)).fetchone():
-                    username = f'{base_username}pupil{suffix}'
-                    suffix += 1
+                username = available_pupil_username(conn, student_number)
                 temporary_password = generate_temporary_password()
                 conn.execute(
                     '''INSERT INTO users(username,password,role,full_name,position,department,bio,
@@ -2158,8 +2299,15 @@ def edit_student(student_id):
         conn.close()
         if temporary_password:
             flash(
-                f'Pupil information updated and a missing login was created. Username: {username}. '
+                f'Pupil information updated. Pupil number: {student_number}. '
+                f'A missing login was created. Username: {username}. '
                 f'Temporary password: {temporary_password}.',
+                'success',
+            )
+        elif number_changed:
+            flash(
+                f'Pupil information updated. The grade change automatically changed the pupil number '
+                f'from {old_student_number} to {student_number}. The login password was not changed.',
                 'success',
             )
         else:
@@ -2544,21 +2692,104 @@ def download_student_records_excel():
 def results():
     conn=get_db()
     if request.method == 'POST':
-        student_id = request.form['student_id']; subject = request.form['subject']; grade = request.form['grade']; term = request.form['term']; year = request.form['academic_year']
-        midterm = float(request.form.get('midterm') or 0); end_term = float(request.form.get('end_term') or 0)
-        total, average = calc_result(midterm, end_term)
-        comment = automatic_result_comment(average)
-        duplicate = conn.execute('''SELECT id FROM results
-                                    WHERE student_id=? AND lower(trim(subject))=lower(trim(?))
-                                      AND grade=? AND term=? AND academic_year=?''',
-                                 (student_id, subject, grade, term, year)).fetchone()
-        if duplicate:
+        student_id = request.form.get('student_id', '').strip()
+        subject = ' '.join(request.form.get('subject', '').split())[:100]
+        submitted_grade = request.form.get('grade', '').strip()
+        term = request.form.get('term', '').strip()
+        year = request.form.get('academic_year', '').strip()[:20]
+        student = conn.execute('SELECT * FROM students WHERE id=?', (student_id,)).fetchone()
+        if not student:
+            conn.close(); flash('Select a valid pupil before saving results.', 'warning')
+            return redirect(url_for('results'))
+        grade = student['grade']
+        if submitted_grade != grade:
             conn.close()
-            flash('This pupil already has a result for the same subject, term and academic year. Use Edit on the existing result instead of entering a duplicate.', 'warning')
+            flash(
+                f'Result refused: {student["full_name"]} is registered in {grade}, not {submitted_grade or "the selected grade"}. '
+                'Refresh the page and select the pupil again.',
+                'danger',
+            )
+            return redirect(url_for('results'))
+        if not subject or term not in TERMS or not year:
+            conn.close(); flash('Enter a subject, valid term and academic year.', 'warning')
             return redirect(url_for('results', grade=grade, term=term))
-        conn.execute('''INSERT INTO results(student_id,subject,grade,term,academic_year,midterm,test1,test2,end_term,total,average,comment,entered_by,entered_at)
-                        VALUES(?,?,?,?,?,?,0,0,?,?,?,?,?,?)''', (student_id, subject, grade, term, year, midterm, end_term, total, average, comment, session['full_name'], datetime.now().strftime('%Y-%m-%d %H:%M')))
-        conn.commit(); conn.close(); flash('Result added successfully.','success'); return redirect(url_for('results'))
+
+        midterm, midterm_error = optional_result_mark('midterm', 'Midterm mark')
+        end_term, end_term_error = optional_result_mark('end_term', 'End Term mark')
+        if midterm_error or end_term_error:
+            conn.close(); flash(midterm_error or end_term_error, 'warning')
+            return redirect(url_for('results', grade=grade, term=term))
+        if midterm is None and end_term is None:
+            conn.close(); flash('Enter at least one mark: Midterm or End Term.', 'warning')
+            return redirect(url_for('results', grade=grade, term=term))
+
+        existing = conn.execute('''SELECT * FROM results
+                                   WHERE student_id=? AND lower(trim(subject))=lower(trim(?))
+                                     AND term=? AND academic_year=? ORDER BY id LIMIT 1''',
+                                (student_id, subject, term, year)).fetchone()
+        now = datetime.now().strftime('%Y-%m-%d %H:%M')
+        if existing:
+            stored_midterm = float(existing['midterm'] or 0)
+            stored_end_term = float(existing['end_term'] or 0)
+            midterm_entered = bool(existing['midterm_entered'])
+            end_term_entered = bool(existing['end_term_entered'])
+            added = []
+            locked = []
+            if midterm is not None:
+                if midterm_entered:
+                    locked.append('Midterm')
+                else:
+                    stored_midterm = midterm; midterm_entered = True; added.append('Midterm')
+            if end_term is not None:
+                if end_term_entered:
+                    locked.append('End Term')
+                else:
+                    stored_end_term = end_term; end_term_entered = True; added.append('End Term')
+            if not added:
+                conn.close()
+                flash(
+                    f'{" and ".join(locked)} mark is already entered and locked. '
+                    'Only enter the assessment that is still marked Missing.',
+                    'warning',
+                )
+                return redirect(url_for('results', grade=grade, term=term))
+            total, average = calc_result(
+                stored_midterm, stored_end_term, midterm_entered, end_term_entered,
+            )
+            conn.execute('''UPDATE results SET grade=?, midterm=?, end_term=?,
+                            midterm_entered=?, end_term_entered=?, total=?, average=?,
+                            comment=?, entered_by=?, entered_at=? WHERE id=?''',
+                         (existing['grade'], stored_midterm, stored_end_term,
+                          int(midterm_entered), int(end_term_entered), total, average,
+                          automatic_result_comment(average), session['full_name'], now, existing['id']))
+            conn.commit(); conn.close()
+            message = f'{" and ".join(added)} mark added to the existing result.'
+            if locked:
+                message += f' Existing {" and ".join(locked)} mark was kept unchanged.'
+            flash(message, 'success')
+            return redirect(url_for('results', grade=grade, term=term))
+
+        midterm_entered = midterm is not None
+        end_term_entered = end_term is not None
+        stored_midterm = midterm if midterm_entered else 0
+        stored_end_term = end_term if end_term_entered else 0
+        total, average = calc_result(
+            stored_midterm, stored_end_term, midterm_entered, end_term_entered,
+        )
+        conn.execute('''INSERT INTO results(
+                        student_id,subject,grade,term,academic_year,midterm,test1,test2,end_term,
+                        midterm_entered,end_term_entered,total,average,comment,entered_by,entered_at)
+                        VALUES(?,?,?,?,?,?,0,0,?,?,?,?,?,?,?,?)''',
+                     (student_id, subject, grade, term, year, stored_midterm, stored_end_term,
+                      int(midterm_entered), int(end_term_entered), total, average,
+                      automatic_result_comment(average), session['full_name'], now))
+        conn.commit(); conn.close()
+        missing = 'End Term' if not end_term_entered else ('Midterm' if not midterm_entered else '')
+        flash(
+            'Result saved successfully.' + (f' {missing} remains open for later entry.' if missing else ''),
+            'success',
+        )
+        return redirect(url_for('results', grade=grade, term=term))
     selected_grade=request.args.get('grade','')
     selected_term=request.args.get('term','')
     students_list=conn.execute('SELECT * FROM students ORDER BY grade, class_name, full_name').fetchall()
@@ -2591,24 +2822,40 @@ def results():
 @roles_required(*ROLE_TO_DEPT.keys(), 'headteacher', 'deputy_headteacher', 'hr')
 def edit_result(result_id):
     conn=get_db()
-    result=conn.execute('''SELECT results.*, students.full_name, students.student_number
+    result=conn.execute('''SELECT results.*, students.full_name, students.student_number,
+                                  students.grade AS student_grade
                            FROM results JOIN students ON results.student_id=students.id
                            WHERE results.id=?''', (result_id,)).fetchone()
     if not result:
         conn.close(); flash('Result not found.', 'danger'); return redirect(url_for('results'))
     if request.method == 'POST':
-        subject=request.form['subject'].strip(); grade=request.form['grade']; term=request.form['term']; year=request.form['academic_year'].strip()
-        midterm=float(request.form.get('midterm') or 0); end_term=float(request.form.get('end_term') or 0)
-        total, average=calc_result(midterm, end_term)
+        subject=' '.join(request.form.get('subject', '').split())[:100]
+        grade=request.form.get('grade', '').strip()
+        term=request.form.get('term', '').strip()
+        year=request.form.get('academic_year', '').strip()[:20]
+        if grade != result['grade']:
+            conn.close(); flash(f'Result refused: this saved result belongs to {result["grade"]}.', 'danger')
+            return redirect(url_for('edit_result', result_id=result_id))
+        midterm, midterm_error = optional_result_mark('midterm', 'Midterm mark')
+        end_term, end_term_error = optional_result_mark('end_term', 'End Term mark')
+        if midterm_error or end_term_error or (midterm is None and end_term is None):
+            conn.close(); flash(midterm_error or end_term_error or 'Enter at least one mark.', 'warning')
+            return redirect(url_for('edit_result', result_id=result_id))
+        midterm_entered = midterm is not None
+        end_term_entered = end_term is not None
+        stored_midterm = midterm if midterm_entered else 0
+        stored_end_term = end_term if end_term_entered else 0
+        total, average=calc_result(stored_midterm, stored_end_term, midterm_entered, end_term_entered)
         duplicate=conn.execute('''SELECT id FROM results WHERE id<>? AND student_id=?
-                                  AND lower(trim(subject))=lower(trim(?)) AND grade=? AND term=? AND academic_year=?''',
-                               (result_id, result['student_id'], subject, grade, term, year)).fetchone()
+                                  AND lower(trim(subject))=lower(trim(?)) AND term=? AND academic_year=?''',
+                               (result_id, result['student_id'], subject, term, year)).fetchone()
         if duplicate:
             conn.close(); flash('Another result already exists for this pupil, subject, term and year. Delete the duplicate or edit that record.', 'warning')
             return redirect(url_for('edit_result', result_id=result_id))
         conn.execute('''UPDATE results SET subject=?, grade=?, term=?, academic_year=?, midterm=?, test1=0, test2=0, end_term=?,
-                        total=?, average=?, comment=?, entered_by=?, entered_at=? WHERE id=?''',
-                     (subject, grade, term, year, midterm, end_term, total, average,
+                        midterm_entered=?, end_term_entered=?, total=?, average=?, comment=?, entered_by=?, entered_at=? WHERE id=?''',
+                     (subject, grade, term, year, stored_midterm, stored_end_term,
+                      int(midterm_entered), int(end_term_entered), total, average,
                       automatic_result_comment(average), session['full_name'], datetime.now().strftime('%Y-%m-%d %H:%M'), result_id))
         conn.commit(); conn.close(); flash('Result updated successfully.', 'success')
         return redirect(url_for('results', grade=grade, term=term))
@@ -2743,7 +2990,7 @@ def download_result_analysis():
     selected_term = request.args.get('term','')
     selected_year = request.args.get('academic_year','')
     conn = get_db()
-    query = """SELECT students.student_number, students.full_name, students.class_name, results.grade, results.subject, results.term, results.academic_year, results.midterm, results.end_term, results.total, results.average, results.comment, results.entered_by
+    query = """SELECT students.student_number, students.full_name, students.class_name, results.grade, results.subject, results.term, results.academic_year, results.midterm, results.end_term, results.midterm_entered, results.end_term_entered, results.total, results.average, results.comment, results.entered_by
                FROM results JOIN students ON results.student_id=students.id WHERE 1=1"""
     params=[]
     if selected_grade:
@@ -2760,7 +3007,14 @@ def download_result_analysis():
     writer = csv.writer(output)
     writer.writerow(['Pupil Number','Pupil Name','Class','Grade','Subject','Term','Academic Year','Midterm Test','End Term','Total','Average','Grade','Comment','Entered By'])
     for r in rows:
-        writer.writerow([r['student_number'], r['full_name'], r['class_name'], r['grade'], r['subject'], r['term'], r['academic_year'], r['midterm'], r['end_term'], r['total'], r['average'], result_grade(r['average'], r['grade']), r['comment'], r['entered_by']])
+        writer.writerow([
+            r['student_number'], r['full_name'], r['class_name'], r['grade'], r['subject'],
+            r['term'], r['academic_year'],
+            r['midterm'] if r['midterm_entered'] else 'Missing',
+            r['end_term'] if r['end_term_entered'] else 'Missing',
+            r['total'], r['average'], result_grade(r['average'], r['grade']),
+            r['comment'], r['entered_by'],
+        ])
     data = BytesIO(output.getvalue().encode('utf-8'))
     data.seek(0)
     return send_file(data, mimetype='text/csv', as_attachment=True, download_name='student_result_analysis.csv')
@@ -2980,6 +3234,7 @@ def download_class_results_pdf():
     query = '''SELECT students.id AS student_id, students.student_number, students.full_name,
                       students.grade AS student_grade, students.class_name, students.class_teacher,
                       results.id AS result_id, results.subject, results.midterm, results.end_term,
+                      results.midterm_entered, results.end_term_entered,
                       results.average, results.comment,
                       (SELECT COUNT(*) FROM attendance a
                        WHERE a.student_id=students.id AND a.term=? AND a.academic_year=?
@@ -3084,8 +3339,8 @@ def download_class_results_pdf():
             if row['result_id']:
                 result_rows.append(row)
                 subject = row['subject'] or ''
-                midterm = row['midterm']
-                end_term = row['end_term']
+                midterm = row['midterm'] if row['midterm_entered'] else 'Missing'
+                end_term = row['end_term'] if row['end_term_entered'] else 'Missing'
                 average = row['average']
                 grade_text = result_grade(average, selected_grade)
                 comment = row['comment'] or automatic_result_comment(average)
@@ -3233,7 +3488,13 @@ def download_my_result_pdf():
     data = [['Subject','Term','Year','Midterm','End Term','Average','Grade','Attendance','Comment']]
     for r in rows:
         attendance_text = f"{r['attendance_present']}P/{r['attendance_absent']}A ({attendance_percentage(r['attendance_present'], r['attendance_absent'])}%)"
-        data.append([r['subject'], r['term'], r['academic_year'], str(r['midterm']), str(r['end_term']), str(r['average']), result_grade(r['average'], r['grade']), attendance_text, Paragraph(r['comment'] or '', normal)])
+        data.append([
+            r['subject'], r['term'], r['academic_year'],
+            str(r['midterm']) if r['midterm_entered'] else 'Missing',
+            str(r['end_term']) if r['end_term_entered'] else 'Missing',
+            str(r['average']), result_grade(r['average'], r['grade']), attendance_text,
+            Paragraph(r['comment'] or '', normal),
+        ])
     if len(data) == 1:
         data.append(['No results uploaded for the selected term.','','','','','','','',''])
     table = Table(data, repeatRows=1, colWidths=[2.3*cm, 1.4*cm, 1.3*cm, 1.4*cm, 1.5*cm, 1.4*cm, 2.2*cm, 2.4*cm, 3.4*cm])

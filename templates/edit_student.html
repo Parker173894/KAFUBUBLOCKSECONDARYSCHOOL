@@ -2,11 +2,12 @@
 {% block content %}
 <section class="page">
   <h2>Edit All Pupil Information</h2>
-  <p>Changes to the pupil number, name and phone are also applied to the pupil's login account. Existing results and attendance are preserved.</p>
+  <p>Existing results and attendance are preserved. The pupil number is controlled automatically by the selected grade.</p>
 
   <form method="post" class="form-card wide">
     <label>Pupil Number</label>
-    <input name="student_number" value="{{ student.student_number }}" maxlength="40" required>
+    <input value="{{ student.student_number }}" readonly>
+    <p class="hint">If the grade changes, the portal automatically assigns the next number for that grade and updates the pupil login username. The password stays unchanged.</p>
 
     <label>Full Name</label>
     <input name="full_name" value="{{ student.full_name }}" maxlength="150" required>

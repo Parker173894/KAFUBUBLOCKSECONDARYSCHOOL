@@ -55,14 +55,15 @@
     <h3>Academic Results</h3>
     <div class="table-responsive">
       <table>
-        <tr><th>Subject</th><th>Term</th><th>Year</th><th>Midterm</th><th>End Term</th><th>Average</th><th>Grade</th><th>Teacher Comment</th><th>Present</th><th>Absent</th><th>Attendance</th></tr>
+        <tr><th>Subject</th><th>Term</th><th>Year</th><th>Midterm</th><th>End Term</th><th>Status</th><th>Average</th><th>Grade</th><th>Teacher Comment</th><th>Present</th><th>Absent</th><th>Attendance</th></tr>
         {% for result in results %}
           <tr>
             <td>{{ result.subject }}</td>
             <td>{{ result.term }}</td>
             <td>{{ result.academic_year }}</td>
-            <td>{{ result.midterm }}</td>
-            <td>{{ result.end_term }}</td>
+            <td>{{ result.midterm if result.midterm_entered else 'Missing' }}</td>
+            <td>{{ result.end_term if result.end_term_entered else 'Missing' }}</td>
+            <td>{{ 'Complete' if result.midterm_entered and result.end_term_entered else 'Incomplete' }}</td>
             <td>{{ result.average }}%</td>
             <td>{{ result_grade(result.average, result.grade) }}</td>
             <td>{{ result.comment }}</td>
@@ -71,7 +72,7 @@
             <td>{{ attendance_percentage(result.attendance_present, result.attendance_absent) }}%</td>
           </tr>
         {% else %}
-          <tr><td colspan="11">No results have been entered for this pupil.</td></tr>
+          <tr><td colspan="12">No results have been entered for this pupil.</td></tr>
         {% endfor %}
       </table>
     </div>

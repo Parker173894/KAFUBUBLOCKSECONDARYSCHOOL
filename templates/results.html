@@ -2,20 +2,26 @@
 {% block content %}
 <section class="page">
   <h2>Add Pupil Results</h2>
-  <div class="notice success"><b>Version 17 Attendance Percentage and Term Download is active.</b></div>
-  <p>Enter marks under the correct term. The system prevents a second result for the same pupil, subject, term and academic year.</p>
+  <p>You may enter Midterm and End Term together or one at a time. A saved assessment is locked against duplicate entry, while a missing assessment remains open.</p>
   <form method="post" class="form-card wide">
     <label for="pupilSearch">Find Pupil by Name or Student Number</label>
     <input id="pupilSearch" type="search" autocomplete="off" placeholder="Start typing a name or student number">
     <small id="pupilSearchStatus" class="hint">Type above to narrow the pupil list quickly.</small>
-    <label for="studentSelect">Select Pupil</label><select id="studentSelect" name="student_id" required>{% for s in students %}<option value="{{ s.id }}">{{ s.student_number }} - {{ s.full_name }} ({{ s.grade }} {{ s.class_name }})</option>{% endfor %}</select>
+    <label for="studentSelect">Select Pupil</label>
+    <select id="studentSelect" name="student_id" required>
+      <option value="" selected disabled>Select the correct pupil</option>
+      {% for s in students %}<option value="{{ s.id }}" data-grade="{{ s.grade }}">{{ s.student_number }} - {{ s.full_name }} ({{ s.grade }} {{ s.class_name }})</option>{% endfor %}
+    </select>
     <label>Subject</label><input name="subject" placeholder="Example: Mathematics" required>
-    <label>Grade</label><select name="grade">{% for g in GRADES %}<option>{{ g }}</option>{% endfor %}</select>
+    <label>Registered Grade/Form</label>
+    <input id="selectedPupilGrade" value="Select a pupil first" readonly>
+    <input id="submittedPupilGrade" name="grade" type="hidden" value="">
+    <p class="hint">The grade is filled from the pupil's registration and cannot be selected manually.</p>
     <label>Term</label><select name="term">{% for t in TERMS %}<option>{{ t }}</option>{% endfor %}</select>
     <label>Academic Year</label><input name="academic_year" value="2026" required>
-    <label>Midterm Test Marks</label><input name="midterm" type="number" min="0" max="100" step="0.01" required>
-    <label>End Term Marks</label><input name="end_term" type="number" min="0" max="100" step="0.01" required>
-    <p class="hint">The grade and teacher comment are generated automatically from the calculated average.</p>
+    <label>Midterm Test Marks</label><input name="midterm" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
+    <label>End Term Marks</label><input name="end_term" type="number" min="0" max="100" step="0.01" placeholder="Leave blank if not yet available">
+    <p class="hint">Enter at least one mark. When completing a partial result later, enter only the missing assessment. The grade and teacher comment are automatic.</p>
     <button class="btn">Save Result</button>
   </form>
   <h2>Results by Term</h2>
@@ -26,12 +32,16 @@
   </form>
   {% for term, term_results in result_sections %}{% if not selected_term or selected_term == term %}
     <div class="card"><h3>{{ term }} Results ({{ term_results|length }})</h3><div class="table-wrap"><table>
-      <tr><th>Pupil</th><th>Subject</th><th>Grade/Form</th><th>Year</th><th>Midterm</th><th>End Term</th><th>Average</th><th>Result Grade</th><th>Comment</th><th>Present</th><th>Absent</th><th>Attendance %</th>{% if can_correct_results %}<th>Actions</th>{% endif %}</tr>
+      <tr><th>Pupil</th><th>Subject</th><th>Grade/Form</th><th>Year</th><th>Midterm</th><th>End Term</th><th>Status</th><th>Average</th><th>Result Grade</th><th>Comment</th><th>Attendance P/A</th>{% if can_correct_results %}<th>Actions</th>{% endif %}</tr>
       {% for r in term_results %}<tr>
         <td>{{ r.student_number }} - {{ r.full_name }}{% if r.duplicate_count > 1 %}<br><span class="notice warning">Duplicate entry</span>{% endif %}</td>
-        <td>{{ r.subject }}</td><td>{{ r.grade }}</td><td>{{ r.academic_year }}</td><td>{{ r.midterm }}</td><td>{{ r.end_term }}</td><td>{{ r.average }}%</td><td>{{ result_grade(r.average, r.grade) }}</td><td>{{ r.comment }}</td><td>{{ r.attendance_present }}</td><td>{{ r.attendance_absent }}</td><td>{{ attendance_percentage(r.attendance_present, r.attendance_absent) }}%</td>
+        <td>{{ r.subject }}</td><td>{{ r.grade }}</td><td>{{ r.academic_year }}</td>
+        <td>{% if r.midterm_entered %}{{ r.midterm }}{% else %}<b>Missing</b>{% endif %}</td>
+        <td>{% if r.end_term_entered %}{{ r.end_term }}{% else %}<b>Missing</b>{% endif %}</td>
+        <td>{% if r.midterm_entered and r.end_term_entered %}Complete{% else %}Waiting for {{ 'Midterm' if not r.midterm_entered else 'End Term' }}{% endif %}</td>
+        <td>{{ r.average }}%</td><td>{{ result_grade(r.average, r.grade) }}</td><td>{{ r.comment }}</td><td>{{ r.attendance_present }}/{{ r.attendance_absent }}</td>
         {% if can_correct_results %}<td><a class="mini-btn" href="{{ url_for('edit_result', result_id=r.id) }}">Edit</a><form method="post" action="{{ url_for('delete_result', result_id=r.id) }}" style="display:inline" onsubmit="return confirm('Delete this result permanently?')"><button class="mini-btn" type="submit">Delete</button></form></td>{% endif %}
-      </tr>{% else %}<tr><td colspan="10">No {{ term }} results for the selected grade.</td></tr>{% endfor %}
+      </tr>{% else %}<tr><td colspan="12">No {{ term }} results for the selected grade.</td></tr>{% endfor %}
     </table></div></div>
   {% endif %}{% endfor %}
 </section>
@@ -40,11 +50,20 @@
     const search = document.getElementById('pupilSearch');
     const select = document.getElementById('studentSelect');
     const status = document.getElementById('pupilSearchStatus');
+    const gradeDisplay = document.getElementById('selectedPupilGrade');
+    const gradeValue = document.getElementById('submittedPupilGrade');
     if (!search || !select || !status) return;
     const pupils = Array.from(select.options).map(option => ({
       value: option.value,
-      label: option.textContent
-    }));
+      label: option.textContent,
+      grade: option.dataset.grade || ''
+    })).filter(pupil => pupil.value);
+    const updateGrade = () => {
+      const option = select.options[select.selectedIndex];
+      const registeredGrade = option ? (option.dataset.grade || '') : '';
+      gradeDisplay.value = registeredGrade || 'Select a pupil first';
+      gradeValue.value = registeredGrade;
+    };
     const showPupils = () => {
       const query = search.value.trim().toLowerCase();
       const matches = pupils.filter(pupil => pupil.label.toLowerCase().includes(query));
@@ -52,14 +71,18 @@
         const option = document.createElement('option');
         option.value = pupil.value;
         option.textContent = pupil.label;
+        option.dataset.grade = pupil.grade;
         return option;
       }));
       select.disabled = matches.length === 0;
       status.textContent = matches.length
         ? `${matches.length} pupil${matches.length === 1 ? '' : 's'} found. Select the correct pupil below.`
         : 'No pupil found. Check the spelling or student number.';
+      updateGrade();
     };
     search.addEventListener('input', showPupils);
+    select.addEventListener('change', updateGrade);
+    updateGrade();
   })();
 </script>
 {% endblock %}

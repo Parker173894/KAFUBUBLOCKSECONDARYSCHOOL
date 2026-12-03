@@ -1,7 +1,7 @@
-KAFUBU BLOCK SCHOOL PORTAL - VERSION 22
-PUPIL EDITING, AUTOMATIC NUMBERS AND RESULT SEARCH
+KAFUBU BLOCK SCHOOL PORTAL - VERSION 23
+AUTOMATIC PUPIL NUMBERS AND PARTIAL RESULTS UPDATE
 
-UPLOAD ONLY THESE FOUR FILES
+UPLOAD THESE SIX FILES
 
 1. app.py
    GitHub location: repository root/app.py
@@ -12,38 +12,56 @@ UPLOAD ONLY THESE FOUR FILES
 3. edit_student.html
    GitHub location: templates/edit_student.html
 
-4. student_results.html
+4. results.html
+   GitHub location: templates/results.html
+
+5. edit_result.html
+   GitHub location: templates/edit_result.html
+
+6. student_results.html
    GitHub location: templates/student_results.html
 
-SIMPLE GITHUB PROCEDURE
+SIMPLE UPLOAD STEPS
 
 1. Extract this ZIP file on your computer.
 2. Open your Kafubublock GitHub repository.
-3. Open app.py, click Edit, replace all its code with the new app.py, and commit.
-4. Open the templates folder.
-5. Replace students.html with the new templates/students.html and commit.
-6. Add or replace edit_student.html using templates/edit_student.html and commit.
-7. Replace student_results.html with the new templates/student_results.html and commit.
-8. Open Render and wait for automatic deployment, or choose Manual Deploy > Deploy latest commit.
-9. Wait until the service shows Live, then refresh with Ctrl + F5.
+3. Replace the root app.py with the new app.py.
+4. Open the templates folder in GitHub.
+5. Replace the five HTML files listed above with the new copies from this package.
+6. Commit the changes with this message:
+   Add automatic pupil numbers and partial result completion
+7. Open Render and wait for automatic deployment.
+8. If Render does not deploy, choose Manual Deploy, then Deploy latest commit.
+9. Wait until the service shows Live and refresh the website with Ctrl + F5.
 
-NEW FUNCTIONS
+UPGRADE OLD PUPIL NUMBERS
 
-- Edit all pupil information: number, name, grade, class, class teacher, gender and parent phone.
-- Existing results and attendance remain linked after editing.
-- Registration class is selected from a list; a new class can also be added.
-- Student numbers are generated automatically and permanently in ascending order.
-- Number examples:
-  Form 1: KB2026-F1-0001, KB2026-F1-0002
-  Form 2: KB2026-F2-0001
-  Grade 10: KB2026-G10-0001
-  Grade 11: KB2026-G11-0001
-- Each grade and year has its own independent sequence.
-- Deleted numbers are not reused.
-- Teachers can search pupils by any part of the name or student number when checking results.
+1. Before changing old numbers, create a manual backup from Backup Center.
+2. Log in as Headteacher, Deputy Headteacher or HR.
+3. Open Pupil Registration and Records.
+4. Click Upgrade Old Pupil Numbers once.
+5. Confirm the message.
+
+Old numbers will become numbers such as KB2025-F1-0001. The year comes from the
+pupil's original registration date. Results and attendance remain linked. The pupil
+login username changes to follow the new number, but the password does not change.
+
+NEW BEHAVIOUR
+
+- New pupils automatically receive the next number for their selected grade.
+- When an authorised person changes a pupil's grade, the pupil automatically receives
+  the next number for the new grade.
+- The pupil list can be searched by name, number, grade or class before editing.
+- On result entry, the pupil's registered grade appears automatically and cannot be
+  selected manually.
+- A wrong or changed grade submitted to the server is refused.
+- Midterm and End Term can be entered together or separately.
+- A mark already saved is locked against duplicate entry.
+- The missing assessment remains available and is added to the same result record.
+- Result pages and PDFs show Missing for an assessment that has not yet been entered.
 
 IMPORTANT
 
 - Do not upload or replace school.db.
-- Do not delete the Render persistent disk or /var/data.
-- The new database sequence table is created automatically when Render starts.
+- Do not delete or detach the Render persistent disk.
+- Keep DATA_DIR=/var/data and BACKUP_DIR=/var/data/backups.
