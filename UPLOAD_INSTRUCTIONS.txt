@@ -1,49 +1,67 @@
-KAFUBU BLOCK SECONDARY SCHOOL PORTAL — VERSION 26
-THREE-MINUTE INACTIVITY LOGOUT AND DEVELOPER ACCESS
+KAFUBU BLOCK SECONDARY SCHOOL PORTAL — VERSION 27
+PRIVATE MAINTENANCE SIGN-IN AND ACCOUNT RECOVERY
 
-IF VERSION 24 OR 25 IS ALREADY INSTALLED
+INSTALL ON AN EXISTING VERSION 26 SITE
 
-1. Extract this ZIP. Open the folder inside it.
-2. In your existing GitHub repository, replace app.py at the repository root.
-3. Add developer_access.html inside the existing templates folder.
-4. Add session-idle.js inside static/js. Create the js folder inside static
-   if it is not already there. The final path must be static/js/session-idle.js.
-5. Commit those three files. Let your existing Render service deploy the commit.
-6. After deployment, sign in again. Sessions from the previous version end
-   once. User accounts, passwords and school records are retained.
+1. From the Headteacher Dashboard, use Backup Center to make a backup first.
+2. Extract this ZIP. Replace app.py and templates/developer_access.html in
+   your existing GitHub repository.
+3. Edit the existing requirements.txt. Add the following line if absent (if
+   it already lists cryptography, update that line instead):
 
-If upgrading from before Version 24, also replace the seven other supplied HTML
-files in templates to carry forward the latest pupil-record and result pages.
-If this is a fresh installation, set up the full portal first; this is an update.
+   cryptography==51.0.0
 
-Do not replace templates/base.html, upload school.db, or change the Render disk
-or DATA_DIR. Use Backup Center to make a backup before installing the update.
+   Keep all the other requirements. REQUIREMENTS_ADD_V27.txt is a copy of
+   the line for convenience; do not upload it in place of requirements.txt.
+4. Commit the changes and let the existing Render service deploy the commit.
+   If the dependency is missing, regular school logins still work, but the
+   portal will not activate full developer access.
 
-HOW THE INACTIVITY LOGOUT WORKS
+For earlier releases, also add static/js/session-idle.js and the updated
+templates for pupil records and results, as appropriate. Keep the rest of
+your existing portal files; this is an update, not a fresh installation.
 
-Every signed-in account is signed out after three minutes without activity.
-Typing, clicking, moving the pointer, scrolling or touching the page counts
-as activity. Automatic checks and background pictures do not. A warning
-appears before the deadline with a Stay Signed In button. Save any entries
-before leaving the computer: work not submitted before timeout is not saved.
+Do not upload, replace or remove school.db, templates/base.html, the Render
+persistent disk or DATA_DIR. The authenticator encryption key is created on
+the persistent data disk. Never commit or share that private key.
 
-HOW TO USE YOUR OWN DEVELOPER LOGIN
+SET UP BEFORE ANYONE IS LOCKED OUT
 
-1. The Headteacher signs in using their own account. They should not share it.
-2. From the Headteacher Dashboard, open Manage Developer Access. The direct
-   path on the portal is /manage-developers.
-3. Enter the developer's name and a unique username, and confirm the action
-   with the Headteacher's current password. The portal generates a temporary
-   developer password. Give it privately to the developer.
-4. Sign out of the management account or use a separate browser window with
-   its own sign-in. Open Developer Login (the path is /developer-login).
-5. Sign in with the developer credentials and set a new private password.
-6. Use the Developer Portal to check the running release, site health and
-   public pages. The account does not grant access to pupil, staff, results,
-   backup or management functions. The Headteacher can reset or disable it.
+1. The Headteacher signs in with their own account and opens Dashboard >
+   Manage Developer Access. Create or select the named developer account.
+2. Click Grant Full Access and confirm using the Headteacher's password.
+   Give the one-time setup code to the intended developer privately. The
+   code expires after 30 minutes and the Headteacher can reissue it if needed.
+3. In a separate browser profile or after signing out of the school account,
+   open the school site with /maintenance-access at the end of its address.
+   Bookmark it privately. The maintenance page is not linked publicly; the
+   address itself is not a password or security control.
+4. Sign in with your own maintenance username and password. If it is a
+   temporary password, change it first. Click Set Up Authenticator and enter
+   the setup code issued to you. Add the displayed time-based key to an
+   authenticator app, then enter the current six-digit code to confirm.
+5. Save the backup codes somewhere private and separate from your password.
+   Each can be used once in place of an authenticator code. Regular sign-in
+   requires your password and an authenticator or unused backup code.
 
-To edit and publish code, use your own GitHub account with permission to
-contribute to the repository, and your own authorised Render account when
-deployment management is needed. These permissions are separate from school
-portal logins. For testing school workflows, use sample data on a separate
-test installation.
+TECHNICAL ACCESS, TESTING AND PASSWORD RECOVERY
+
+- Existing developer accounts keep technical-only access unless the
+  Headteacher explicitly approves full access and the developer verifies it.
+- Open Full Portal to use school administration and HR tools and test changes.
+  Use separate test users and sample data for teacher or pupil workflows.
+- From Maintenance Account, select Reset a Forgotten Password, find the
+  account, confirm its identity, and enter your own maintenance password
+  and a reason. A recent authenticator check is also required. This can
+  recover Headteacher, Deputy Headteacher, HR, staff and pupil accounts.
+- Give the generated temporary password privately to the verified account
+  holder. Existing sessions and outstanding recovery links are revoked.
+  The holder must change the password at sign-in; old passwords cannot be
+  viewed. The reset is recorded against your named developer account.
+- Only the Headteacher can grant or revoke maintenance privileges. They can
+  revoke access immediately or reissue a password. After a database restore,
+  maintenance grants are invalidated and developer accounts must be reissued.
+- All accounts keep the three-minute inactivity sign-out from Version 26.
+- If your own maintenance credentials are also inaccessible, use the
+  school's existing authorised management-email recovery route, if configured.
+  There is no shared or built-in master password.

@@ -2,10 +2,12 @@ import os
 import re
 import sqlite3
 import csv
+import base64
 import secrets
 import smtplib
 import json
 import hashlib
+import hmac
 import shutil
 import tempfile
 import time
@@ -31,12 +33,26 @@ from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
+try:
+    from cryptography.fernet import Fernet, InvalidToken
+except ImportError:
+    # A missing dependency must never grant access or stop normal school logins.
+    Fernet = None
+    class InvalidToken(Exception):
+        pass
+
 app = Flask(__name__)
-PORTAL_VERSION = '26'
+PORTAL_VERSION = '27'
 IDLE_TIMEOUT_SECONDS = 3 * 60
 SESSION_COOKIE_RENEW_SECONDS = 5 * 60
 MAX_ACTIVITY_DELAY_MS = 12000
 DEVELOPER_ROLE = 'developer'
+DEVELOPER_AUTH_ENDPOINTS = {'developer_login', 'developer_authenticator', 'developer_portal'}
+DEVELOPER_SETUP_SECONDS = 30 * 60
+DEVELOPER_RESET_AUTH_SECONDS = 10 * 60
+DEVELOPER_MFA_MAX_FAILURES = 5
+DEVELOPER_MFA_LOCK_SECONDS = 15 * 60
+TOTP_STEP_SECONDS = 30
 SIGN_IN_ENDPOINTS = {'login', 'teacher_login', 'developer_login'}
 SESSION_STATUS_ENDPOINTS = {'session_status', 'session_activity'}
 PASSIVE_ENDPOINTS = {'static', 'health', 'profile_picture', 'background_picture', 'guidance_video'}
@@ -99,6 +115,7 @@ app.config.update(
 DATA_DIR = os.path.abspath(os.environ.get('DATA_DIR', '').strip() or BASE_DIR)
 os.makedirs(DATA_DIR, exist_ok=True)
 DB_PATH = os.path.join(DATA_DIR, 'school.db')
+DEVELOPER_MFA_KEY_PATH = os.path.join(DATA_DIR, '.developer-authenticator.key')
 BACKUP_DIR = os.path.abspath(os.environ.get('BACKUP_DIR', '').strip() or os.path.join(DATA_DIR, 'backups'))
 UPLOAD_ROOT = os.path.join(DATA_DIR, 'uploads')
 MATERIAL_DIR = os.path.join(UPLOAD_ROOT, 'materials')
@@ -237,6 +254,7 @@ def harden_production_accounts(cursor):
         cursor.execute("DELETE FROM users WHERE role='student' AND student_number=?", (sample['student_number'],))
         cursor.execute('DELETE FROM students WHERE id=?', (sample['id'],))
     cursor.execute("UPDATE password_reset_tokens SET used='Yes' WHERE used='No' AND length(token) != 64")
+    cursor.execute("UPDATE password_reset_email_outbox SET reset_link='[not stored]' WHERE reset_link<>'[not stored]'")
 
 
 def init_db():
@@ -272,10 +290,35 @@ def init_db():
     c.execute('''CREATE TABLE IF NOT EXISTS portal_sessions (
         token_hash TEXT PRIMARY KEY,
         user_id INTEGER NOT NULL REFERENCES users(id),
-        last_active_at REAL NOT NULL
+        last_active_at REAL NOT NULL,
+        developer_verified_at REAL
     )''')
+    if not column_exists(c, 'portal_sessions', 'developer_verified_at'):
+        try:
+            c.execute('ALTER TABLE portal_sessions ADD COLUMN developer_verified_at REAL')
+        except sqlite3.OperationalError:
+            if not column_exists(c, 'portal_sessions', 'developer_verified_at'):
+                raise
     c.execute('CREATE INDEX IF NOT EXISTS portal_sessions_user ON portal_sessions(user_id)')
     c.execute('CREATE INDEX IF NOT EXISTS portal_sessions_activity ON portal_sessions(last_active_at)')
+    # A developer keeps their own identity. Privilege requires both this grant
+    # (issued by the Headteacher) and a verified authenticator in the current session.
+    c.execute('''CREATE TABLE IF NOT EXISTS developer_access_grants (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id),
+        setup_code_hash TEXT,
+        setup_expires_at REAL,
+        setup_session_hash TEXT,
+        pending_secret TEXT,
+        totp_secret TEXT,
+        last_totp_step INTEGER NOT NULL DEFAULT -1,
+        failed_attempts INTEGER NOT NULL DEFAULT 0,
+        blocked_until REAL NOT NULL DEFAULT 0
+    )''')
+    c.execute('''CREATE TABLE IF NOT EXISTS developer_recovery_codes (
+        user_id INTEGER NOT NULL REFERENCES developer_access_grants(user_id),
+        code_hash TEXT NOT NULL,
+        PRIMARY KEY(user_id, code_hash)
+    )''')
 
     c.execute('''CREATE TABLE IF NOT EXISTS students (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -726,7 +769,8 @@ def init_db():
 
 @app.context_processor
 def inject_globals():
-    return dict(DEPARTMENTS=DEPARTMENTS, TERMS=TERMS, GRADES=GRADES, FULL_ACCESS_ROLES=FULL_ACCESS_ROLES, STAFF_MANAGEMENT_FULL_ROLES=STAFF_MANAGEMENT_FULL_ROLES, LEADERSHIP_ROLES=LEADERSHIP_ROLES, STAFF_ROLES=STAFF_ROLES, GUIDANCE_ROLES=GUIDANCE_ROLES, PORTAL_CONTROL_ROLES=PORTAL_CONTROL_ROLES, session=session, student_results_active=is_student_results_active(), active_backgrounds=get_active_backgrounds(), BACKGROUND_MANAGEMENT_ROLES=BACKGROUND_MANAGEMENT_ROLES, CALENDAR_MANAGEMENT_ROLES=CALENDAR_MANAGEMENT_ROLES, website_content=get_website_content(), MAX_GUIDANCE_VIDEO_MB=MAX_GUIDANCE_VIDEO_MB)
+    navigation_session = session if not g.get('privileged_developer') else {**session, 'role': 'headteacher'}
+    return dict(DEPARTMENTS=DEPARTMENTS, TERMS=TERMS, GRADES=GRADES, FULL_ACCESS_ROLES=FULL_ACCESS_ROLES, STAFF_MANAGEMENT_FULL_ROLES=STAFF_MANAGEMENT_FULL_ROLES, LEADERSHIP_ROLES=LEADERSHIP_ROLES, STAFF_ROLES=STAFF_ROLES, GUIDANCE_ROLES=GUIDANCE_ROLES, PORTAL_CONTROL_ROLES=PORTAL_CONTROL_ROLES, session=navigation_session, student_results_active=is_student_results_active(), active_backgrounds=get_active_backgrounds(), BACKGROUND_MANAGEMENT_ROLES=BACKGROUND_MANAGEMENT_ROLES, CALENDAR_MANAGEMENT_ROLES=CALENDAR_MANAGEMENT_ROLES, website_content=get_website_content(), MAX_GUIDANCE_VIDEO_MB=MAX_GUIDANCE_VIDEO_MB)
 
 
 
@@ -1028,6 +1072,11 @@ def sign_in_endpoint(role):
     return {'teacher': 'teacher_login', DEVELOPER_ROLE: 'developer_login'}.get(role, 'login')
 
 
+def portal_role():
+    """Permissions for this request; account identity and audit role never change."""
+    return 'headteacher' if g.get('privileged_developer') else session.get('role', '')
+
+
 def portal_csrf_matches(supplied):
     expected = session.get('_csrf_token', '')
     return bool(expected and supplied and secrets.compare_digest(expected.encode('utf-8'), supplied.encode('utf-8')))
@@ -1062,8 +1111,11 @@ def validate_portal_session():
         # Sessions created by older versions require one new sign-in.
         return end_unusable_session('ended')
     with closing(get_db()) as conn:
-        active = conn.execute('''SELECT ps.last_active_at, u.role, u.must_change_password
+        active = conn.execute('''SELECT ps.last_active_at, ps.developer_verified_at,
+                                        u.role, u.must_change_password,
+                                        da.user_id AS grant_id, da.totp_secret IS NOT NULL AS authenticator_ready
                                  FROM portal_sessions ps JOIN users u ON u.id=ps.user_id
+                                 LEFT JOIN developer_access_grants da ON da.user_id=u.id
                                  WHERE ps.token_hash=? AND ps.user_id=? AND u.is_active=1''',
                               (token_hash, session['user_id'])).fetchone()
     if not active or active['role'] != session.get('role'):
@@ -1074,6 +1126,11 @@ def validate_portal_session():
         return end_unusable_session('inactive')
     if bool(session.get('must_change_password')) != bool(active['must_change_password']):
         session['must_change_password'] = bool(active['must_change_password'])
+    if active['role'] == DEVELOPER_ROLE:
+        g.developer_grant = active['grant_id'] is not None
+        g.developer_authenticator_ready = bool(active['authenticator_ready'])
+        g.developer_verified_at = active['developer_verified_at'] if g.developer_authenticator_ready else None
+        g.privileged_developer = bool(Fernet is not None and g.developer_verified_at is not None and not active['must_change_password'])
 
 
 @app.before_request
@@ -1089,6 +1146,8 @@ def validate_csrf():
 @app.before_request
 def enforce_required_password_change():
     allowed = {'change_password', 'logout'} | PASSIVE_ENDPOINTS | SESSION_STATUS_ENDPOINTS
+    if g.get('developer_authenticator_ready'):
+        allowed.add('developer_authenticator')
     if request.endpoint and session.get('user_id') and session.get('must_change_password') and request.endpoint not in allowed:
         flash('For security, create your own password before using the portal.', 'warning')
         return redirect(url_for('change_password'))
@@ -1096,11 +1155,23 @@ def enforce_required_password_change():
 
 @app.before_request
 def restrict_developer_access():
-    # Some legacy staff routes require any authenticated account. A developer
-    # must never inherit those routes, even if future pages omit a role check.
     if session.get('role') != DEVELOPER_ROLE or request.endpoint is None:
         return
-    allowed = {'developer_login', 'developer_portal', 'change_password', 'logout'} | PASSIVE_ENDPOINTS | SESSION_STATUS_ENDPOINTS
+    allowed = DEVELOPER_AUTH_ENDPOINTS | {'change_password', 'logout'} | PASSIVE_ENDPOINTS | SESSION_STATUS_ENDPOINTS
+    if (g.get('developer_authenticator_ready') and g.get('developer_verified_at') is None
+            and request.endpoint not in {'developer_authenticator', 'logout'} | PASSIVE_ENDPOINTS | SESSION_STATUS_ENDPOINTS):
+        return redirect(url_for('developer_authenticator'), code=303)
+    if request.endpoint == 'profile':
+        if request.method in {'GET', 'HEAD'}:
+            return redirect(url_for('developer_portal'))
+        abort(403)
+    if g.get('privileged_developer'):
+        # Do not inherit the officer's power to create or authorise other
+        # developer accounts, or inspect their separate email recovery channel.
+        if request.endpoint in {'manage_developers', 'password_reset_email_outbox'}:
+            abort(403)
+        return
+    # A technical-only account must not inherit legacy login-only routes.
     if request.endpoint in allowed:
         return
     if request.method in {'GET', 'HEAD'}:
@@ -1179,8 +1250,8 @@ def add_portal_security_controls(response):
     link = None
     if request.endpoint == 'dashboard' and session.get('role') == 'headteacher' and response.status_code == 200:
         link = ('manage_developers', 'Manage Developer Access')
-    elif request.endpoint == 'login' and not session.get('user_id') and response.status_code == 200:
-        link = ('developer_login', 'Developer Login')
+    elif request.endpoint == 'dashboard' and g.get('privileged_developer') and response.status_code == 200:
+        link = ('developer_portal', 'Maintenance Account')
     if (expires_at is None and link is None) or response.mimetype != 'text/html' or response.is_streamed or response.direct_passthrough:
         return
     html = response.get_data(as_text=True)
@@ -1214,10 +1285,12 @@ def set_security_headers(response):
     response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' data:; media-src 'self'; frame-src https://www.google.com https://maps.google.com; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline';"
     if IS_PRODUCTION:
         response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
-    if session.get('user_id') or request.endpoint in SESSION_STATUS_ENDPOINTS | SIGN_IN_ENDPOINTS | {'pupil_results_lookup'}:
+    if session.get('user_id') or request.endpoint in SESSION_STATUS_ENDPOINTS | SIGN_IN_ENDPOINTS | DEVELOPER_AUTH_ENDPOINTS | {'pupil_results_lookup'}:
         response.headers['Cache-Control'] = 'no-store, private'
-    if request.endpoint in {'pupil_results_lookup', 'developer_login'}:
+    if request.endpoint in {'pupil_results_lookup'} | DEVELOPER_AUTH_ENDPOINTS:
         response.headers['X-Robots-Tag'] = 'noindex, nofollow'
+    if request.endpoint in DEVELOPER_AUTH_ENDPOINTS or session.get('role') == DEVELOPER_ROLE:
+        response.headers['Referrer-Policy'] = 'no-referrer'
     add_portal_security_controls(response)
     return response
 
@@ -1233,11 +1306,11 @@ def upload_too_large(error):
 
 
 def can_manage_backgrounds():
-    return session.get('role') in BACKGROUND_MANAGEMENT_ROLES
+    return portal_role() in BACKGROUND_MANAGEMENT_ROLES
 
 
 def can_manage_calendar():
-    return session.get('role') in CALENDAR_MANAGEMENT_ROLES
+    return portal_role() in CALENDAR_MANAGEMENT_ROLES
 
 
 def student_results_open_required(f):
@@ -1262,7 +1335,8 @@ def roles_required(*roles):
     def decorator(f):
         @wraps(f)
         def wrapper(*args, **kwargs):
-            if session.get('role') not in roles:
+            delegated_admin = g.get('privileged_developer') and bool({'headteacher', 'deputy_headteacher', 'hr'}.intersection(roles))
+            if portal_role() not in roles and not delegated_admin:
                 flash('You are not allowed to access that page.', 'danger'); return redirect(url_for('dashboard'))
             return f(*args, **kwargs)
         return wrapper
@@ -1293,6 +1367,7 @@ def establish_user_session(user, profile_first=False):
     session.clear()
     session.permanent = True
     session['_portal_token'] = token
+    session['_csrf_token'] = secrets.token_urlsafe(32)
     session['_portal_cookie_renewed_at'] = now
     session['user_id'] = user['id']
     session['username'] = user['username']
@@ -1471,7 +1546,7 @@ def send_reset_email_or_save(conn, user, reset_link):
             status = 'Email error'
             details = f'Email sending failed: {str(exc)[:300]}. No usable link was stored in production.'
 
-    stored_link = reset_link if (status == 'Sent' or DEMO_MODE) else '[not stored]'
+    stored_link = reset_link if DEMO_MODE else '[not stored]'
     conn.execute('''INSERT INTO password_reset_email_outbox(user_id, username, email, reset_link, status, created_at, sent_at, details)
                     VALUES(?,?,?,?,?,?,?,?)''',
                  (user['id'], user['username'], email, stored_link, status,
@@ -1510,7 +1585,7 @@ def user_can_manage_staff(target_user):
     Headteacher, Deputy Headteacher and HR can manage HOD and Subject Teacher profiles.
     Each HOD can manage only Subject Teacher profiles in his/her own department.
     """
-    role = session.get('role')
+    role = portal_role()
     target_role = target_user['role']
     if role in STAFF_MANAGEMENT_FULL_ROLES:
         return target_role == 'teacher' or target_role.startswith('hod_')
@@ -1530,8 +1605,10 @@ def create_backup_archive(kind='manual'):
         destination = sqlite3.connect(snapshot_path)
         try:
             source.backup(destination)
-            # Back up school data, never active sign-ins.
+            # A data backup cannot bring back an old sign-in or a revoked grant.
             destination.execute('DELETE FROM portal_sessions')
+            destination.execute('DELETE FROM developer_recovery_codes')
+            destination.execute('DELETE FROM developer_access_grants')
             destination.commit()
         finally:
             destination.close()
@@ -1640,6 +1717,9 @@ def restore_backup_archive(filename):
     init_db()
     with closing(get_db()) as conn, conn:
         conn.execute('DELETE FROM portal_sessions')
+        conn.execute('DELETE FROM developer_recovery_codes')
+        conn.execute('DELETE FROM developer_access_grants')
+        conn.execute('UPDATE users SET is_active=0 WHERE role=?', (DEVELOPER_ROLE,))
 
 
 
@@ -1808,12 +1888,12 @@ def teacher_login():
     return render_template('teacher_login.html')
 
 
-@app.route('/developer-login', methods=['GET', 'POST'])
+@app.route('/maintenance-access', methods=['GET', 'POST'])
 def developer_login():
     if session.get('role') == DEVELOPER_ROLE:
         return redirect(url_for('developer_portal'))
     if session.get('user_id'):
-        flash('Sign out of your current portal account before using Developer Login.', 'info')
+        flash('Sign out of your current account before using the maintenance sign-in.', 'info')
         return redirect(url_for('dashboard'))
     if request.method == 'POST':
         username = request.form.get('username', '').strip().lower()[:50]
@@ -1827,7 +1907,7 @@ def developer_login():
                                      (username, DEVELOPER_ROLE)).fetchone()
         if developer and check_password_hash(developer['password'], password) and establish_user_session(developer):
             record_login_attempt(username, True)
-            log_security_event('Developer login successful')
+            log_security_event('Developer password accepted')
             return redirect(url_for('change_password' if developer['must_change_password'] else 'developer_portal'))
         record_login_attempt(username, False)
         log_security_event('Developer login failed', username=username, role=DEVELOPER_ROLE)
@@ -1838,27 +1918,202 @@ def developer_login():
 @app.get('/developer')
 def developer_portal():
     if not session.get('user_id'):
-        return redirect(url_for('developer_login'))
+        abort(404)
     if session.get('role') != DEVELOPER_ROLE:
         abort(403)
-    return render_template('developer_access.html', mode='portal', version=PORTAL_VERSION)
+    return render_template('developer_access.html', mode='portal', version=PORTAL_VERSION,
+                           full_access=g.get('privileged_developer'), grant_pending=g.get('developer_grant'))
+
+
+def developer_secret_hash(value):
+    return hashlib.sha256(value.encode('utf-8')).hexdigest()
+
+
+def developer_mfa_cipher(create=False):
+    if Fernet is None:
+        raise OSError('Developer security dependency missing')
+    if create and not os.path.exists(DEVELOPER_MFA_KEY_PATH):
+        # Create a mode-0600 file atomically on the persistent data disk. It is
+        # deliberately outside the database, uploads, and application backups.
+        with tempfile.NamedTemporaryFile(dir=DATA_DIR, prefix='.mfa-key-') as pending_key:
+            pending_key.write(Fernet.generate_key())
+            pending_key.flush()
+            os.fsync(pending_key.fileno())
+            try:
+                os.link(pending_key.name, DEVELOPER_MFA_KEY_PATH)
+            except FileExistsError:
+                pass
+    with open(DEVELOPER_MFA_KEY_PATH, 'rb') as key_file:
+        return Fernet(key_file.read().strip())
+
+
+def developer_totp(secret, step):
+    digest = hmac.digest(secret, step.to_bytes(8, 'big'), 'sha1')
+    offset = digest[-1] & 0x0f
+    truncated = int.from_bytes(digest[offset:offset + 4], 'big') & 0x7fffffff
+    return f'{truncated % 1000000:06d}'
+
+
+def match_developer_totp(secret, code, now, last_step):
+    if not re.fullmatch(r'[0-9]{6}', code):
+        return None
+    current = int(now) // TOTP_STEP_SECONDS
+    for step in (current, current - 1, current + 1):
+        if step >= 0 and step > last_step and hmac.compare_digest(developer_totp(secret, step), code):
+            return step
+    return None
+
+
+def record_developer_mfa_failure(conn, grant, now):
+    attempts = (0 if grant['blocked_until'] else grant['failed_attempts']) + 1
+    blocked_until = now + DEVELOPER_MFA_LOCK_SECONDS if attempts >= DEVELOPER_MFA_MAX_FAILURES else 0
+    conn.execute('UPDATE developer_access_grants SET failed_attempts=?, blocked_until=? WHERE user_id=?',
+                 (attempts, blocked_until, grant['user_id']))
+    if blocked_until:
+        conn.execute('UPDATE portal_sessions SET developer_verified_at=NULL WHERE user_id=?', (grant['user_id'],))
+
+
+def rotate_verified_developer_session(conn, now):
+    token = secrets.token_urlsafe(32)
+    changed = conn.execute('''UPDATE portal_sessions SET token_hash=?, developer_verified_at=?, last_active_at=?
+                              WHERE token_hash=? AND user_id=? AND last_active_at>?''',
+                           (developer_secret_hash(token), now, now, portal_token_hash(),
+                            session['user_id'], now - IDLE_TIMEOUT_SECONDS))
+    if changed.rowcount != 1:
+        raise RuntimeError('The verification session ended unexpectedly')
+    return token
+
+
+@app.route('/maintenance-verify', methods=['GET', 'POST'])
+def developer_authenticator():
+    if session.get('role') != DEVELOPER_ROLE or not g.get('developer_grant'):
+        abort(404)
+    if Fernet is None:
+        return render_template('developer_access.html', mode='mfa_unavailable'), 503
+
+    setup_secret = None
+    recovery_codes = None
+    advanced_token = None
+    used_recovery_code = False
+    try:
+        with closing(get_db()) as conn, conn:
+            if request.method == 'POST':
+                conn.execute('BEGIN IMMEDIATE')
+            now = portal_now()
+            token_hash = portal_token_hash()
+            grant = conn.execute('''SELECT da.*, u.must_change_password FROM developer_access_grants da
+                                    JOIN users u ON u.id=da.user_id JOIN portal_sessions ps ON ps.user_id=u.id
+                                    WHERE u.id=? AND u.role=? AND u.is_active=1 AND ps.token_hash=? AND ps.last_active_at>?''',
+                                 (session['user_id'], DEVELOPER_ROLE, token_hash, now - IDLE_TIMEOUT_SECONDS)).fetchone()
+            if not grant:
+                return end_unusable_session('ended')
+            if not grant['totp_secret'] and grant['must_change_password']:
+                return redirect(url_for('change_password'))
+            if grant['blocked_until'] > now:
+                flash('Too many attempts. Try again after 15 minutes or ask the Headteacher for help.', 'warning')
+                return render_template('developer_access.html', mode='mfa_locked'), 429
+
+            pending = (grant['pending_secret'] if grant['setup_session_hash'] == token_hash
+                       and (grant['setup_expires_at'] or 0) > now else None)
+            if request.method == 'POST':
+                action = request.form.get('action', '')
+                if action == 'start' and not grant['totp_secret']:
+                    submitted = request.form.get('setup_code', '').strip()[:100]
+                    expected = grant['setup_code_hash'] or ''
+                    if (grant['setup_expires_at'] or 0) <= now or not hmac.compare_digest(developer_secret_hash(submitted), expected):
+                        record_developer_mfa_failure(conn, grant, now)
+                        flash('That setup code is incorrect or has expired. Ask the Headteacher for a new code if needed.', 'warning')
+                        return redirect(url_for('developer_authenticator'))
+                    if pending:
+                        return redirect(url_for('developer_authenticator'))
+                    secret = secrets.token_bytes(20)
+                    encrypted = developer_mfa_cipher(create=True).encrypt(secret).decode('ascii')
+                    conn.execute('''UPDATE developer_access_grants SET pending_secret=?, setup_session_hash=?
+                                    WHERE user_id=?''', (encrypted, token_hash, grant['user_id']))
+                    return redirect(url_for('developer_authenticator'))
+
+                if action != 'verify':
+                    abort(400, description='Choose a valid authenticator action.')
+                encrypted = grant['totp_secret'] or pending
+                if not encrypted:
+                    flash('First enter the one-time setup code issued by the Headteacher.', 'warning')
+                    return redirect(url_for('developer_authenticator'))
+                code = request.form.get('authenticator_code', '').strip()[:100]
+                accepted_step = None
+                if grant['totp_secret'] and re.fullmatch(r'REC-[A-Za-z0-9_-]{24}', code):
+                    used_recovery_code = bool(conn.execute('''DELETE FROM developer_recovery_codes
+                                                             WHERE user_id=? AND code_hash=?''',
+                                                          (grant['user_id'], developer_secret_hash(code))).rowcount)
+                else:
+                    secret = developer_mfa_cipher().decrypt(encrypted.encode('ascii'))
+                    accepted_step = match_developer_totp(secret, code, now, grant['last_totp_step'])
+                if accepted_step is None and not used_recovery_code:
+                    record_developer_mfa_failure(conn, grant, now)
+                    flash('Code not accepted. Use the current code and wait for a new one if you already used it.', 'warning')
+                    return redirect(url_for('developer_authenticator'))
+
+                if not grant['totp_secret']:
+                    recovery_codes = [f'REC-{secrets.token_urlsafe(18)}' for _ in range(6)]
+                    conn.executemany('INSERT INTO developer_recovery_codes(user_id,code_hash) VALUES(?,?)',
+                                     [(grant['user_id'], developer_secret_hash(code)) for code in recovery_codes])
+                    conn.execute('''UPDATE developer_access_grants SET totp_secret=pending_secret, pending_secret=NULL,
+                                    setup_code_hash=NULL, setup_expires_at=NULL, setup_session_hash=NULL WHERE user_id=?''',
+                                 (grant['user_id'],))
+                conn.execute('''UPDATE developer_access_grants SET last_totp_step=?, failed_attempts=0, blocked_until=0
+                                WHERE user_id=?''', (grant['last_totp_step'] if used_recovery_code else accepted_step, grant['user_id']))
+                advanced_token = rotate_verified_developer_session(conn, now)
+            elif pending and not grant['totp_secret']:
+                setup_secret = base64.b32encode(developer_mfa_cipher().decrypt(pending.encode('ascii'))).decode('ascii')
+    except (InvalidToken, OSError, ValueError):
+        app.logger.warning('Developer authenticator unavailable; access was not granted.')
+        return render_template('developer_access.html', mode='mfa_unavailable'), 503
+
+    if advanced_token:
+        session['_portal_token'] = advanced_token
+        session['_portal_cookie_renewed_at'] = now
+        session['_csrf_token'] = secrets.token_urlsafe(32)
+        g.portal_expires_at = now + IDLE_TIMEOUT_SECONDS
+        log_security_event('Developer maintenance access verified',
+                           details='Single-use backup code' if used_recovery_code else 'Authenticator app')
+        if recovery_codes:
+            return render_template('developer_access.html', mode='mfa_completed', recovery_codes=recovery_codes)
+        if session.get('must_change_password'):
+            return redirect(url_for('change_password'))
+        return redirect(url_for('developer_portal'))
+
+    if grant['totp_secret']:
+        return render_template('developer_access.html', mode='mfa_verify')
+    if setup_secret:
+        return render_template('developer_access.html', mode='mfa_setup', setup_secret=setup_secret)
+    return render_template('developer_access.html', mode='mfa_start', setup_expired=(grant['setup_expires_at'] or 0) <= now)
+
+
+def remove_developer_grant(conn, account_id):
+    conn.execute('DELETE FROM developer_recovery_codes WHERE user_id=?', (account_id,))
+    conn.execute('DELETE FROM developer_access_grants WHERE user_id=?', (account_id,))
 
 
 @app.route('/manage-developers', methods=['GET', 'POST'])
 @login_required
 @roles_required('headteacher')
 def manage_developers():
+    if session.get('role') != 'headteacher':
+        abort(403)
     issued_password = None
+    issued_setup_code = None
     issued_username = None
     with closing(get_db()) as conn:
         if request.method == 'POST':
             action = request.form.get('action', '')
-            if action not in {'create', 'reset', 'disable'}:
+            if action not in {'create', 'reset', 'disable', 'grant_full', 'revoke_full'}:
                 abort(400, description='Choose a valid developer account action.')
             head = conn.execute('SELECT * FROM users WHERE id=? AND role=? AND is_active=1',
                                 (session['user_id'], 'headteacher')).fetchone()
             if not head or not check_password_hash(head['password'], request.form.get('current_password', '')):
                 flash('Enter the current Headteacher password to authorise this action.', 'warning')
+                return redirect(url_for('manage_developers'))
+            if action == 'grant_full' and Fernet is None:
+                flash('Install the Version 27 security dependency before approving full access.', 'warning')
                 return redirect(url_for('manage_developers'))
 
             account_id = request.form.get('developer_id', type=int)
@@ -1899,25 +2154,51 @@ def manage_developers():
                                  (password_hash, account_id))
                 elif action == 'disable':
                     conn.execute('UPDATE users SET is_active=0 WHERE id=?', (account_id,))
-                if action in {'reset', 'disable'}:
+                    remove_developer_grant(conn, account_id)
+                elif action == 'revoke_full':
+                    remove_developer_grant(conn, account_id)
+                elif action == 'grant_full':
+                    if not target['is_active']:
+                        flash('Reactivate this account before approving full access.', 'warning')
+                        return redirect(url_for('manage_developers'))
+                    previous_grant = conn.execute('SELECT totp_secret FROM developer_access_grants WHERE user_id=?',
+                                                  (account_id,)).fetchone()
+                    if previous_grant and previous_grant['totp_secret']:
+                        flash('This account is already enrolled. To replace its authenticator, revoke full access first.', 'info')
+                        return redirect(url_for('manage_developers'))
+                    remove_developer_grant(conn, account_id)
+                    issued_setup_code = secrets.token_urlsafe(24)
+                    conn.execute('''INSERT INTO developer_access_grants(user_id,setup_code_hash,setup_expires_at)
+                                    VALUES(?,?,?)''', (account_id, developer_secret_hash(issued_setup_code),
+                                                       portal_now() + DEVELOPER_SETUP_SECONDS))
+                if action != 'create':
                     conn.execute('DELETE FROM portal_sessions WHERE user_id=?', (account_id,))
                 log_password_action(conn, target, {
                     'create': 'Developer account created', 'reset': 'Developer access reissued',
                     'disable': 'Developer access disabled',
-                }[action], 'Headteacher managed technical-only portal access.')
+                    'grant_full': 'Developer full access approved', 'revoke_full': 'Developer full access revoked',
+                }[action], 'Headteacher authorised maintenance account access.')
 
             if action == 'disable':
                 flash('Developer access disabled and existing sessions revoked.', 'success')
+                return redirect(url_for('manage_developers'))
+            if action == 'revoke_full':
+                flash('Full access revoked. The account now has technical-only access.', 'success')
                 return redirect(url_for('manage_developers'))
             # Show the temporary password only in this non-cached response.
             # Never put it in a URL, audit log or Flask's signed cookie.
             issued_username, issued_password = target['username'], new_password
 
-        developers = conn.execute('''SELECT id, full_name, username, is_active, must_change_password
-                                     FROM users WHERE role=? ORDER BY full_name COLLATE NOCASE, username''',
+        developers = conn.execute('''SELECT u.id, u.full_name, u.username, u.is_active, u.must_change_password,
+                                            da.user_id IS NOT NULL AS full_granted,
+                                            da.totp_secret IS NOT NULL AS authenticator_ready
+                                     FROM users u LEFT JOIN developer_access_grants da ON da.user_id=u.id
+                                     WHERE u.role=? ORDER BY u.full_name COLLATE NOCASE, u.username''',
                                   (DEVELOPER_ROLE,)).fetchall()
     return render_template('developer_access.html', mode='manage', developers=developers,
-                           issued_username=issued_username, issued_password=issued_password)
+                           issued_username=issued_username, issued_password=issued_password,
+                           issued_setup_code=issued_setup_code, login_path=url_for('developer_login'),
+                           mfa_available=Fernet is not None)
 
 
 @app.route('/forgot-management-password', methods=['GET','POST'])
@@ -1980,7 +2261,7 @@ def reset_management_password(token):
     token_row = conn.execute('''SELECT prt.*, u.username, u.full_name, u.password, u.role
                                 FROM password_reset_tokens prt
                                 JOIN users u ON u.id = prt.user_id
-                                WHERE prt.token=? AND prt.used='No'
+                                WHERE prt.token=? AND prt.used='No' AND u.role IN ('headteacher','hr')
                                 LIMIT 1''', (token_hash,)).fetchone()
     if not token_row:
         conn.close(); flash('Invalid or already used password reset link.', 'danger'); return redirect(url_for('login'))
@@ -1997,10 +2278,22 @@ def reset_management_password(token):
         ok, msg = password_is_strong(new_password)
         if not ok:
             conn.close(); flash(msg, 'warning'); return redirect(request.url)
-        conn.execute('UPDATE users SET password=?, must_change_password=0, is_active=1 WHERE id=?', (generate_password_hash(new_password), token_row['user_id']))
+        password_hash = generate_password_hash(new_password)
+        conn.execute('BEGIN IMMEDIATE')
+        used_at = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+        consumed = conn.execute("""UPDATE password_reset_tokens SET used='Yes', used_at=?
+                                   WHERE id=? AND used='No' AND expires_at>?""",
+                                (used_at, token_row['id'], used_at))
+        updated = conn.execute('''UPDATE users SET password=?, must_change_password=0, is_active=1
+                                  WHERE id=? AND role IN ('headteacher','hr')''',
+                               (password_hash, token_row['user_id'])) if consumed.rowcount else None
+        if not updated or updated.rowcount != 1:
+            conn.rollback(); conn.close()
+            flash('This password reset link is no longer valid.', 'warning')
+            return redirect(url_for('forgot_management_password'))
         conn.execute('DELETE FROM portal_sessions WHERE user_id=?', (token_row['user_id'],))
-        conn.execute('UPDATE password_reset_tokens SET used=?, used_at=? WHERE id=?',
-                     ('Yes', datetime.now().strftime('%Y-%m-%d %H:%M:%S'), token_row['id']))
+        conn.execute("UPDATE password_reset_tokens SET used='Yes', used_at=? WHERE user_id=? AND used='No'",
+                     (used_at, token_row['user_id']))
         target = conn.execute('SELECT * FROM users WHERE id=?', (token_row['user_id'],)).fetchone()
         log_password_action(conn, target, 'Password reset by email recovery', 'Headteacher/HR reset password using Google email verification link.')
         conn.commit(); conn.close()
@@ -2839,7 +3132,7 @@ def hr_change_pupil_grade(student_id):
     log_security_event(
         'HR changed pupil grade',
         username=student['student_number'],
-        role='hr',
+        role=session.get('role'),
         details=f'{old_grade} {old_class} changed to {new_grade} {new_class}. Historical results were preserved.'
     )
     flash(
@@ -2919,7 +3212,7 @@ def hr_change_grade_bulk():
 
     log_security_event(
         'HR bulk changed pupil grade',
-        role='hr',
+        role=session.get('role'),
         details=(
             f'{changed_count} pupils moved from {current_grade} to {new_grade}. '
             f'Class for all: {new_class_for_all or "kept individually"}. '
@@ -3168,7 +3461,7 @@ def results():
     result_entry_statuses = [dict(row) for row in saved_result_rows]
     conn.close()
     result_sections=[(term, [row for row in rows if row['term'] == term]) for term in TERMS]
-    can_correct_results=session.get('role') in ['headteacher','deputy_headteacher','hr'] or session.get('role') in ROLE_TO_DEPT
+    can_correct_results=portal_role() in ['headteacher','deputy_headteacher','hr'] or portal_role() in ROLE_TO_DEPT
     return render_template('results.html', students=students_list, results=rows, result_sections=result_sections,
                            selected_grade=selected_grade, selected_term=selected_term,
                            can_correct_results=can_correct_results,
@@ -3229,7 +3522,7 @@ def student_results():
         rows = get_student_result_rows(conn, student['id']) if student else []
         attendance_details, attendance_summary = get_student_attendance(conn, student['id']) if student else ([], [])
         conn.close(); return render_template('student_results.html', student=student, results=rows, students=[], attendance_details=attendance_details, attendance_summary=attendance_summary, search='')
-    if session.get('role') in ['teacher','headteacher','deputy_headteacher','hr'] or session.get('role','').startswith('hod_'):
+    if portal_role() in ['teacher','headteacher','deputy_headteacher','hr'] or portal_role().startswith('hod_'):
         student_query = 'SELECT * FROM students WHERE 1=1'
         student_params = []
         if search:
@@ -3311,7 +3604,7 @@ def result_analysis():
         conn.close()
         return render_template('result_analysis.html', student=student, rows=rows, analysis=analysis, students=[], selected_student_id='', selected_grade='', selected_term='', selected_year='', subject_summary=[], grade_summary=[])
 
-    if session.get('role') not in ['teacher','headteacher','deputy_headteacher','hr'] and not session.get('role','').startswith('hod_'):
+    if portal_role() not in ['teacher','headteacher','deputy_headteacher','hr'] and not portal_role().startswith('hod_'):
         conn.close(); flash('You are not allowed to access result analysis.', 'danger'); return redirect(url_for('dashboard'))
 
     students_list = conn.execute('SELECT * FROM students ORDER BY student_number COLLATE NOCASE ASC').fetchall()
@@ -3340,7 +3633,7 @@ def result_analysis():
 @app.route('/download-result-analysis')
 @login_required
 def download_result_analysis():
-    if session.get('role') not in FULL_ACCESS_ROLES and session.get('role') not in ROLE_TO_DEPT and session.get('role') != 'deputy_headteacher':
+    if portal_role() not in FULL_ACCESS_ROLES and portal_role() not in ROLE_TO_DEPT and portal_role() != 'deputy_headteacher':
         flash('Only HODs, Headteacher, Deputy Headteacher and HR can download result analysis.', 'danger')
         return redirect(url_for('result_analysis'))
     selected_grade = request.args.get('grade','')
@@ -3810,7 +4103,7 @@ def download_my_result_pdf():
         student = conn.execute('SELECT * FROM students WHERE student_number=?', (user['student_number'],)).fetchone() if user and user['student_number'] else None
     else:
         student_id = request.args.get('student_id')
-        if session.get('role') not in ['teacher','headteacher','deputy_headteacher','hr'] and not session.get('role','').startswith('hod_'):
+        if portal_role() not in ['teacher','headteacher','deputy_headteacher','hr'] and not portal_role().startswith('hod_'):
             conn.close(); flash('You are not allowed to download this report.', 'danger'); return redirect(url_for('dashboard'))
         student = conn.execute('SELECT * FROM students WHERE id=?', (student_id,)).fetchone() if student_id else None
     if not student:
@@ -4302,18 +4595,18 @@ def download_staff_return_records_excel():
 @app.route('/manage-subject-teachers')
 @login_required
 def manage_subject_teachers():
-    if session.get('role') not in STAFF_MANAGEMENT_FULL_ROLES and session.get('role') not in ROLE_TO_DEPT:
+    if portal_role() not in STAFF_MANAGEMENT_FULL_ROLES and portal_role() not in ROLE_TO_DEPT:
         flash('Only HODs, the Deputy Headteacher, the Headteacher and HR can manage staff profiles.', 'danger')
         return redirect(url_for('dashboard'))
     conn = get_db()
-    if session.get('role') in STAFF_MANAGEMENT_FULL_ROLES:
+    if portal_role() in STAFF_MANAGEMENT_FULL_ROLES:
         teachers = conn.execute("""SELECT * FROM users
                                    WHERE role='teacher' OR role LIKE 'hod_%'
                                    ORDER BY CASE WHEN role LIKE 'hod_%' THEN 1 ELSE 2 END, COALESCE(department,''), full_name""").fetchall()
         page_title = 'Manage HOD and Subject Teacher Profiles'
         dept_name = 'All Departments'
     else:
-        dept = ROLE_TO_DEPT[session.get('role')]
+        dept = ROLE_TO_DEPT[portal_role()]
         teachers = conn.execute("""SELECT * FROM users
                                    WHERE role='teacher' AND department=?
                                    ORDER BY full_name""", (dept,)).fetchall()
@@ -4338,12 +4631,12 @@ def edit_staff_profile(user_id):
         # Subject Teacher departments can be changed by the Headteacher, Deputy Headteacher and HR.
         if target['role'].startswith('hod_'):
             department = ROLE_TO_DEPT.get(target['role'])
-        elif session.get('role') in STAFF_MANAGEMENT_FULL_ROLES:
+        elif portal_role() in STAFF_MANAGEMENT_FULL_ROLES:
             department = request.form.get('department') or None
             if department not in DEPARTMENTS:
                 department = None
         else:
-            department = ROLE_TO_DEPT[session.get('role')]
+            department = ROLE_TO_DEPT[portal_role()]
         phone = request.form.get('phone','')
         email = request.form.get('email','')
         qualification = request.form.get('qualification','')
@@ -4380,7 +4673,7 @@ def delete_staff_profile(user_id):
         conn.close(); flash('You do not have permission to delete this staff profile.', 'danger'); return redirect(url_for('dashboard'))
     if target['id'] == session.get('user_id'):
         conn.close(); flash('You cannot delete your own account while logged in.', 'danger'); return redirect(url_for('manage_subject_teachers'))
-    if session.get('role') in STAFF_MANAGEMENT_FULL_ROLES:
+    if portal_role() in STAFF_MANAGEMENT_FULL_ROLES:
         if target['role'] != 'teacher' and not target['role'].startswith('hod_'):
             conn.close(); flash('Only HOD and Subject Teacher profiles can be deleted from this page.', 'danger'); return redirect(url_for('manage_subject_teachers'))
     elif target['role'] != 'teacher':
@@ -4435,14 +4728,14 @@ def upload_guidance_post():
 @app.route('/delete-guidance-post/<int:post_id>', methods=['POST'])
 @login_required
 def delete_guidance_post(post_id):
-    if session.get('role') not in ['guidance_counselling', 'headteacher', 'deputy_headteacher', 'hr']:
+    if portal_role() not in ['guidance_counselling', 'headteacher', 'deputy_headteacher', 'hr']:
         flash('You are not allowed to delete guidance posts.', 'danger')
         return redirect(url_for('guidance_posts'))
     conn = get_db()
     post = conn.execute('SELECT * FROM guidance_posts WHERE id=?', (post_id,)).fetchone()
     if not post:
         conn.close(); flash('Post not found.', 'danger'); return redirect(url_for('guidance_posts'))
-    if session.get('role') == 'guidance_counselling' and post['posted_by'] != session.get('full_name'):
+    if portal_role() == 'guidance_counselling' and post['posted_by'] != session.get('full_name'):
         conn.close(); flash('Guidance teachers can only delete posts they uploaded.', 'danger'); return redirect(url_for('guidance_posts'))
     conn.execute('DELETE FROM guidance_posts WHERE id=?', (post_id,))
     conn.commit(); conn.close()
@@ -4612,8 +4905,8 @@ def background_picture(filename):
 def manage_passwords():
     """Headteacher and HR can reset staff/pupil portal passwords and see password change records."""
     conn = get_db()
-    q = request.args.get('q', '').strip()
-    role_filter = request.args.get('role', '').strip()
+    q = request.args.get('q', '').strip()[:100]
+    role_filter = request.args.get('role', '').strip()[:40]
     sql = 'SELECT id, username, full_name, role, position, department, student_number FROM users WHERE role<>?'
     params = [DEVELOPER_ROLE]
     if q:
@@ -4623,11 +4916,78 @@ def manage_passwords():
         sql += ' AND role=?'
         params.append(role_filter)
     sql += ' ORDER BY CASE role WHEN "headteacher" THEN 1 WHEN "deputy_headteacher" THEN 2 WHEN "hr" THEN 3 WHEN "student" THEN 9 ELSE 5 END, full_name'
+    maintenance = session.get('role') == DEVELOPER_ROLE
+    if maintenance:
+        sql += ' LIMIT 61'
     users = conn.execute(sql, params).fetchall()
+    if maintenance:
+        conn.close()
+        return render_template('developer_access.html', mode='recovery', users=users[:60], q=q, more=len(users) > 60)
     logs = conn.execute('SELECT * FROM password_audit_logs ORDER BY changed_at DESC LIMIT 100').fetchall()
     roles = conn.execute('SELECT DISTINCT role FROM users WHERE role<>? ORDER BY role', (DEVELOPER_ROLE,)).fetchall()
     conn.close()
     return render_template('manage_passwords.html', users=users, logs=logs, q=q, role_filter=role_filter, roles=roles)
+
+
+def require_recent_developer_verification():
+    if not g.get('privileged_developer'):
+        abort(403)
+    if portal_now() - g.developer_verified_at >= DEVELOPER_RESET_AUTH_SECONDS:
+        flash('Verify your authenticator again before resetting another account.', 'warning')
+        return redirect(url_for('developer_authenticator'), code=303)
+
+
+@app.get('/developer/recover-account/<int:user_id>')
+def developer_recover_account(user_id):
+    if session.get('role') != DEVELOPER_ROLE:
+        abort(404)
+    renewal = require_recent_developer_verification()
+    if renewal:
+        return renewal
+    with closing(get_db()) as conn:
+        target = conn.execute('SELECT id, username, full_name, role FROM users WHERE id=? AND role<>?',
+                              (user_id, DEVELOPER_ROLE)).fetchone()
+    if not target:
+        abort(404)
+    return render_template('developer_access.html', mode='recovery_confirm', target=target)
+
+
+def apply_developer_password_reset(conn, target):
+    renewal = require_recent_developer_verification()
+    if renewal:
+        return renewal
+    actor = conn.execute('SELECT id, password FROM users WHERE id=? AND role=? AND is_active=1',
+                         (session['user_id'], DEVELOPER_ROLE)).fetchone()
+    note = ' '.join(request.form.get('note', '').split())[:300]
+    if not note or not actor or not check_password_hash(actor['password'], request.form.get('current_password', '')):
+        flash('Enter your own current password and a reason to authorise the reset.', 'warning')
+        return redirect(url_for('developer_recover_account', user_id=target['id']), code=303)
+
+    temp_password = f'Aa1{secrets.token_urlsafe(18)}'
+    password_hash = generate_password_hash(temp_password)
+    with conn:
+        conn.execute('BEGIN IMMEDIATE')
+        now = portal_now()
+        authorised = conn.execute('''SELECT 1 FROM portal_sessions ps JOIN users u ON u.id=ps.user_id
+                                      JOIN developer_access_grants da ON da.user_id=u.id
+                                      WHERE ps.token_hash=? AND u.id=? AND u.role=? AND u.password=?
+                                        AND u.is_active=1 AND u.must_change_password=0 AND da.totp_secret IS NOT NULL
+                                        AND ps.last_active_at>? AND ps.developer_verified_at>?''',
+                                   (portal_token_hash(), actor['id'], DEVELOPER_ROLE, actor['password'],
+                                    now - IDLE_TIMEOUT_SECONDS, now - DEVELOPER_RESET_AUTH_SECONDS)).fetchone()
+        if not authorised:
+            return end_unusable_session('ended')
+        changed = conn.execute('''UPDATE users SET password=?, must_change_password=1, is_active=1
+                                   WHERE id=? AND role<>?''', (password_hash, target['id'], DEVELOPER_ROLE))
+        if changed.rowcount != 1:
+            abort(404)
+        conn.execute('DELETE FROM portal_sessions WHERE user_id=?', (target['id'],))
+        conn.execute("UPDATE password_reset_tokens SET used='Yes', used_at=? WHERE user_id=? AND used='No'",
+                     (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), target['id']))
+        log_password_action(conn, target, 'Password reset by authorised developer', note)
+    return render_template('developer_access.html', mode='recovery_issued', target=target,
+                           issued_password=temp_password)
+
 
 @app.route('/reset-user-password/<int:user_id>', methods=['POST'])
 @login_required
@@ -4640,6 +5000,9 @@ def reset_user_password(user_id):
     if target['role'] == DEVELOPER_ROLE:
         conn.close()
         abort(403)
+    if session.get('role') == DEVELOPER_ROLE:
+        with closing(conn):
+            return apply_developer_password_reset(conn, target)
     new_password = request.form.get('new_password', '').strip()
     confirm_password = request.form.get('confirm_password', '').strip()
     note = request.form.get('note', '').strip()
@@ -4652,6 +5015,8 @@ def reset_user_password(user_id):
         conn.close(); flash(msg, 'warning'); return redirect(url_for('manage_passwords'))
     conn.execute('UPDATE users SET password=?, must_change_password=1, is_active=1 WHERE id=?', (generate_password_hash(new_password), user_id))
     conn.execute('DELETE FROM portal_sessions WHERE user_id=?', (user_id,))
+    conn.execute("UPDATE password_reset_tokens SET used='Yes', used_at=? WHERE user_id=? AND used='No'",
+                 (datetime.now().strftime('%Y-%m-%d %H:%M:%S'), user_id))
     log_password_action(conn, target, 'Password reset by management', note or 'Password reset by Headteacher/HR from Manage Passwords.')
     conn.commit(); conn.close()
     flash(f'Password for {target["full_name"]} has been reset successfully. The action has been recorded.', 'success')

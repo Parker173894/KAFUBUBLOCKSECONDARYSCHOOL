@@ -1,10 +1,10 @@
 {% extends 'base.html' %}
-{% block title %}Developer Access – Kafubu Block Secondary School{% endblock %}
+{% block title %}Maintenance Access – Kafubu Block Secondary School{% endblock %}
 {% block content %}
 {% if mode == 'login' %}
 <section class="auth">
   <form method="post" class="form-card wide-card">
-    <h2>Developer Login</h2>
+    <h2>Maintenance Sign-In</h2>
     <p>Use the separate developer account issued by the Headteacher.</p>
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <label for="developer-username">Developer Username</label>
@@ -30,10 +30,65 @@
     <button type="submit" class="btn">Save New Password</button>
   </form>
 </section>
+{% elif mode in ['mfa_start', 'mfa_setup', 'mfa_verify'] %}
+<section class="auth">
+  <form method="post" class="form-card wide-card">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    {% if mode == 'mfa_start' %}
+      <h2>Set Up Two-Step Verification</h2>
+      {% if setup_expired %}<p class="notice warning">Your setup code expired. Ask the Headteacher to issue a new one.</p>{% endif %}
+      <p>Enter the one-time setup code that the Headteacher gave you privately.</p>
+      <input type="hidden" name="action" value="start">
+      <label for="setup-code">One-Time Setup Code</label>
+      <input id="setup-code" name="setup_code" type="password" required maxlength="100" autocomplete="off">
+      <button type="submit" class="btn">Continue</button>
+    {% else %}
+      <h2>{% if mode == 'mfa_setup' %}Register Your Authenticator{% else %}Verify Your Authenticator{% endif %}</h2>
+      {% if mode == 'mfa_setup' %}
+        <p>In your authenticator app, choose to add an account manually. Name it <b>Kafubu Block Maintenance</b> and choose time-based codes.</p>
+        <label for="authenticator-seed">Your Private Setup Key</label>
+        <input id="authenticator-seed" type="text" value="{{ setup_secret }}" readonly spellcheck="false">
+        <p>Do not share this key or take a screenshot. Enter the six-digit code shown by your app to finish.</p>
+      {% else %}
+        <p>Enter the current six-digit code from your authenticator. If you do not have your device, use one of your unused backup codes.</p>
+      {% endif %}
+      <input type="hidden" name="action" value="verify">
+      <label for="authenticator-code">{% if mode == 'mfa_setup' %}Authenticator Code{% else %}Authenticator or Backup Code{% endif %}</label>
+      <input id="authenticator-code" name="authenticator_code" {% if mode == 'mfa_setup' %}inputmode="numeric" pattern="[0-9]{6}" maxlength="6"{% else %}maxlength="100"{% endif %} required autocomplete="one-time-code">
+      <button type="submit" class="btn">Verify</button>
+    {% endif %}
+  </form>
+</section>
+{% elif mode in ['mfa_locked', 'mfa_unavailable'] %}
+<section class="page">
+  <h2>{% if mode == 'mfa_locked' %}Verification Temporarily Locked{% else %}Authenticator Unavailable{% endif %}</h2>
+  <p>{% if mode == 'mfa_locked' %}Please wait before trying again.{% else %}Full access has not been granted. Ask the Headteacher or the hosting administrator to check the authenticator setup.{% endif %}</p>
+</section>
+{% elif mode == 'mfa_completed' %}
+<section class="page">
+  <h2>Two-Step Verification Is Active</h2>
+  <p>Save these single-use backup codes somewhere private before leaving this page. Each code can replace your authenticator code once, but you will still need your own password. The codes will not be shown again.</p>
+  <ul>{% for code in recovery_codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+  <a class="btn" href="{{ url_for('developer_portal') }}">Continue to Maintenance Account</a>
+</section>
 {% elif mode == 'portal' %}
 <section class="page">
-  <h2>Developer Portal</h2>
-  <p>Signed in as {{ session.full_name }}. This account can check the running version and site health. It cannot open pupil records, results, HR documents, or administration tools.</p>
+  <h2>Maintenance Account</h2>
+  <p>Signed in as {{ session.full_name }}.</p>
+  {% if full_access %}
+    <div class="notice success"><b>Full school administration is active for this session.</b> Changes and account recovery are recorded under your own name.</div>
+    <div class="portal-actions">
+      <a class="btn" href="{{ url_for('dashboard') }}">Open Full Portal</a>
+      <a class="btn secondary" href="{{ url_for('manage_passwords') }}">Reset a Forgotten Password</a>
+      <a class="btn secondary" href="{{ url_for('hr_records') }}">HR Teacher and Pupil Records</a>
+      <a class="btn secondary" href="{{ url_for('manage_staff_return_details') }}">Staff Return Settings</a>
+    </div>
+  {% elif grant_pending %}
+    <div class="notice warning">The Headteacher approved full access. Set up your authenticator to activate it.</div>
+    <a class="btn" href="{{ url_for('developer_authenticator') }}">Set Up Authenticator</a>
+  {% else %}
+    <p>Technical-only access. The Headteacher may approve full administrative access when needed.</p>
+  {% endif %}
   <div class="card">
     <h3>Portal Version {{ version }}</h3>
     <p>Develop and deploy updates using your own authorised GitHub and Render accounts. Test school workflows on a separate installation with sample data.</p>
@@ -42,10 +97,52 @@
     <a class="btn secondary" href="{{ url_for('change_password') }}">Change My Password</a>
   </div>
 </section>
+{% elif mode == 'recovery' %}
+<section class="page">
+  <h2>Reset a Forgotten Password</h2>
+  <p>Recover a school account, including Headteacher, Deputy Headteacher or HR. Verify the person's identity privately before giving them a temporary password.</p>
+  <form method="get" class="form-grid small-form">
+    <label for="recover-search">Search by name, username or pupil number</label>
+    <input id="recover-search" name="q" type="search" value="{{ q }}" maxlength="100">
+    <button class="btn" type="submit">Search Accounts</button>
+  </form>
+  {% if more %}<p>Showing the first 60 matches. Search to find a specific account.</p>{% endif %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Action</th></tr></thead>
+    <tbody>{% for user in users %}
+      <tr>
+        <td>{{ user.full_name }}</td><td>{{ user.username }}</td><td>{{ user.role.replace('_', ' ').title() }}</td>
+        <td><a class="btn secondary" href="{{ url_for('developer_recover_account', user_id=user.id) }}">Reset Password</a></td>
+      </tr>
+    {% else %}<tr><td colspan="4">No accounts match your search.</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <p><a class="btn secondary" href="{{ url_for('developer_portal') }}">Back to Maintenance Account</a></p>
+</section>
+{% elif mode in ['recovery_confirm', 'recovery_issued'] %}
+<section class="page">
+  <h2>{% if mode == 'recovery_confirm' %}Confirm Password Reset{% else %}Temporary Password Issued{% endif %}</h2>
+  <p><b>Account:</b> {{ target.full_name }} ({{ target.username }})</p>
+  {% if mode == 'recovery_confirm' %}
+    <form class="form-card wide" method="post" action="{{ url_for('reset_user_password', user_id=target.id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label for="recovery-password">Your Current Maintenance Password</label>
+      <input id="recovery-password" name="current_password" type="password" required autocomplete="current-password">
+      <label for="recovery-reason">Reason for Reset (recorded in the audit log)</label>
+      <input id="recovery-reason" name="note" maxlength="300" required>
+      <button class="btn danger" type="submit">Issue Temporary Password</button>
+    </form>
+  {% else %}
+    <p><b>Temporary password:</b> <code id="issued-school-password">{{ issued_password }}</code></p>
+    <p>This is shown once. Give it only to the verified account holder. Their old password and sessions no longer work, and they must choose a new password on sign-in.</p>
+  {% endif %}
+  <p><a class="btn secondary" href="{{ url_for('manage_passwords') }}">Back to Password Recovery</a></p>
+</section>
 {% elif mode == 'manage' %}
 <section class="page">
   <h2>Manage Developer Access</h2>
-  <p>Issue a named account for checking the running site. Developer accounts do not have access to school records or administration tools.</p>
+  <p>Issue a named, technical-only account first. Approve full school administration separately for a trusted developer who needs it. Full access requires two-step verification and can be revoked at any time.</p>
+  <p>Private sign-in path: <code>{{ login_path }}</code>. No link is displayed in the public navigation.</p>
+  {% if not mfa_available %}<p class="notice warning">Full access is unavailable until the Version 27 security dependency is installed.</p>{% endif %}
 
   {% if issued_password %}
     <div class="notice success" role="status">
@@ -53,6 +150,14 @@
       <p><b>Username:</b> <code>{{ issued_username }}</code></p>
       <p><b>Temporary Password:</b> <code id="issued-developer-password">{{ issued_password }}</code></p>
       <p>Give these details privately to the developer. This password is shown once; the developer must replace it at first sign-in.</p>
+    </div>
+  {% endif %}
+
+  {% if issued_setup_code %}
+    <div class="notice success" role="status">
+      <h3>Full Access Approved for {{ issued_username }}</h3>
+      <p><b>One-time authenticator setup code:</b> <code id="issued-setup-code">{{ issued_setup_code }}</code></p>
+      <p>Give this privately to the intended developer. It expires in 30 minutes and is used only to set up the developer's authenticator.</p>
     </div>
   {% endif %}
 
@@ -73,6 +178,7 @@
     <div class="card">
       <h4>{{ account.full_name }} ({{ account.username }})</h4>
       <p>{% if not account.is_active %}Disabled{% elif account.must_change_password %}Temporary password issued{% else %}Active{% endif %}</p>
+      <p>{% if account.authenticator_ready %}Full access approved; authenticator enrolled{% elif account.full_granted %}Full access approved; setup pending{% else %}Technical-only access{% endif %}</p>
       <form method="post" class="inline-form">
         <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
         <input type="hidden" name="developer_id" value="{{ account.id }}">
@@ -80,6 +186,10 @@
         <input id="head-password-{{ account.id }}" name="current_password" type="password" required autocomplete="current-password">
         <button class="btn secondary" type="submit" name="action" value="reset">{% if account.is_active %}Issue New Temporary Password{% else %}Restore Access with a New Password{% endif %}</button>
         {% if account.is_active %}
+          {% if not account.authenticator_ready and mfa_available %}
+            <button class="btn" type="submit" name="action" value="grant_full">{{ 'Reissue Authenticator Setup Code' if account.full_granted else 'Grant Full Access' }}</button>
+          {% endif %}
+          {% if account.full_granted %}<button class="btn secondary" type="submit" name="action" value="revoke_full">Revoke Full Access</button>{% endif %}
           <button class="btn danger" type="submit" name="action" value="disable">Disable and Sign Out</button>
         {% endif %}
       </form>
