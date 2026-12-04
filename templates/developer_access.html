@@ -1,21 +1,7 @@
 {% extends 'base.html' %}
 {% block title %}Maintenance Access – Kafubu Block Secondary School{% endblock %}
 {% block content %}
-{% if mode == 'login' %}
-<section class="auth">
-  <form method="post" class="form-card wide-card">
-    <h2>Maintenance Sign-In</h2>
-    <p>Use the separate developer account issued by the Headteacher.</p>
-    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <label for="developer-username">Developer Username</label>
-    <input id="developer-username" name="username" required autocomplete="username" maxlength="50">
-    <label for="developer-password">Password</label>
-    <input id="developer-password" name="password" type="password" required autocomplete="current-password">
-    <button type="submit" class="btn">Sign In</button>
-    <a class="btn secondary" href="{{ url_for('index') }}">School Website</a>
-  </form>
-</section>
-{% elif mode == 'password' %}
+{% if mode == 'password' %}
 <section class="auth">
   <form method="post" class="form-card wide-card">
     <h2>{% if forced %}Create Your Private Developer Password{% else %}Change Developer Password{% endif %}</h2>
@@ -69,7 +55,7 @@
   <h2>Two-Step Verification Is Active</h2>
   <p>Save these single-use backup codes somewhere private before leaving this page. Each code can replace your authenticator code once, but you will still need your own password. The codes will not be shown again.</p>
   <ul>{% for code in recovery_codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
-  <a class="btn" href="{{ url_for('developer_portal') }}">Continue to Maintenance Account</a>
+  <a class="btn" href="{{ url_for('dashboard') }}">Continue to Dashboard</a>
 </section>
 {% elif mode == 'portal' %}
 <section class="page">
@@ -139,14 +125,14 @@
 </section>
 {% elif mode == 'manage' %}
 <section class="page">
-  <h2>Manage Developer Access</h2>
+  <h2>Maintenance Accounts</h2>
   <p>Issue a named, technical-only account first. Approve full school administration separately for a trusted developer who needs it. Full access requires two-step verification and can be revoked at any time.</p>
-  <p>Private sign-in path: <code>{{ login_path }}</code>. No link is displayed in the public navigation.</p>
+  <p>Use the regular <b>Admin Login</b> with the account's own username and password.</p>
   {% if not mfa_available %}<p class="notice warning">Full access is unavailable until the Version 27 security dependency is installed.</p>{% endif %}
 
   {% if issued_password %}
     <div class="notice success" role="status">
-      <h3>Developer Sign-In Details</h3>
+      <h3>Maintenance Account Sign-In Details</h3>
       <p><b>Username:</b> <code>{{ issued_username }}</code></p>
       <p><b>Temporary Password:</b> <code id="issued-developer-password">{{ issued_password }}</code></p>
       <p>Give these details privately to the developer. This password is shown once; the developer must replace it at first sign-in.</p>
@@ -162,18 +148,18 @@
   {% endif %}
 
   <form method="post" class="form-card wide">
-    <h3>Create a Developer Account</h3>
+    <h3>Issue a Maintenance Account</h3>
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <label for="new-developer-name">Full Name</label>
     <input id="new-developer-name" name="full_name" type="text" required maxlength="120">
-    <label for="new-developer-username">Developer Username</label>
+    <label for="new-developer-username">Account Username</label>
     <input id="new-developer-username" name="username" required minlength="3" maxlength="50" pattern="[a-zA-Z0-9][a-zA-Z0-9_.\-]{2,49}" autocomplete="off">
     <label for="head-password-create">Your Headteacher Password</label>
     <input id="head-password-create" name="current_password" type="password" required autocomplete="current-password">
-    <button class="btn" type="submit" name="action" value="create">Create Developer Account</button>
+    <button class="btn" type="submit" name="action" value="create">Generate Sign-In Details</button>
   </form>
 
-  <h3>Developer Accounts</h3>
+  <h3>Issued Accounts</h3>
   {% for account in developers %}
     <div class="card">
       <h4>{{ account.full_name }} ({{ account.username }})</h4>
@@ -197,7 +183,7 @@
   {% else %}
     <p>No developer accounts have been issued.</p>
   {% endfor %}
-  <p><a class="btn secondary" href="{{ url_for('dashboard') }}">Back to Headteacher Dashboard</a></p>
+  <p><a class="btn secondary" href="{{ url_for('manage_passwords') }}">Back to Manage Passwords</a></p>
 </section>
 {% endif %}
 {% endblock %}

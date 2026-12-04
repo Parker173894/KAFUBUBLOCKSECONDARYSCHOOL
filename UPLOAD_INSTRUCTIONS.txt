@@ -1,30 +1,52 @@
 KAFUBU BLOCK SECONDARY SCHOOL PORTAL
-Version 27 print-layout update
+Version 28 — maintenance accounts use Admin Login
 
-The class-results PDF now places two complete pupil reports on an A4
-page when they fit. It only reduces the vertical spacing if needed.
-A long report or an unpaired last report can print on its own page.
+INSTALL ON VERSION 27
 
-Marks, grades, comments, attendance, signatures, font sizes, pupil
-order, and individual-pupil downloads are unchanged.
+1. Back up the live portal from the Headteacher's Backup Center.
+2. Extract this ZIP. In the existing GitHub repository, replace these
+   two files in one commit (do not upload the enclosing folder):
 
-If your GitHub copy is on Version 27:
-1. Extract this ZIP.
-2. Upload only app.py to the root of the GitHub repository, replacing
-   the existing app.py. Commit the change.
-3. Let Render deploy the new commit, or choose Manual Deploy and
-   Deploy latest commit.
-4. Open Download Class Results and download a fresh PDF. PDFs already
-   downloaded are unchanged. When printing, use A4 portrait and one
-   PDF page per sheet: the PDF already pairs the pupil reports.
+     app.py                           at the repository root
+     templates/developer_access.html  inside the templates folder
 
-If you are on a different version, do not replace your app.py with
-the complete Version 27 file. The included two-pupils-per-page.patch
-contains only the layout change. From the root of your local Git
-checkout, test it with git apply --check /path/to/two-pupils-per-page.patch.
-If the check passes, apply it with git apply /path/to/two-pupils-per-page.patch
-and commit app.py. If it does not pass, adapt the patch to your version
-rather than overwriting your current app.
+3. Let Render deploy the commit as usual. Keep your existing Version 27
+   requirements (including cryptography), templates, session-idle.js,
+   environment variables and disk. Do not upload or replace school.db.
 
-Do not upload or replace school.db, change your Render storage settings,
-or upload any other files. This update does not change school records.
+This is an update for an existing Version 27 installation. It includes
+the two-pupils-per-page class-results PDF update. No changes are needed
+to pupil records, results, the database path or existing staff passwords.
+If your portal has other code changes, merge the sign-in changes rather
+than overwriting that work.
+
+GENERATE THE SIGN-IN DETAILS PRIVATELY
+
+1. The Headteacher signs in with their own account. Open Dashboard >
+   Manage / Reset Portal Passwords > Maintenance Accounts. The main
+   dashboard no longer has a separate Manage Developer Access button.
+2. Under Issue a Maintenance Account, enter the account holder's name
+   and a unique username, for example bruce_admin. The Headteacher
+   confirms with their own password and clicks Generate Sign-In Details.
+   The portal shows a randomly generated temporary password on that
+   screen. Give it to the account holder privately. If a maintenance
+   account already exists, keep it and use its existing username.
+3. For full school administration, the Headteacher selects Grant Full
+   Access beside that account and gives the 30-minute, one-time
+   authenticator setup code privately to the intended account holder.
+   If the account is already approved and enrolled, skip this step.
+4. On the school's normal Admin Login, enter your own username and
+   temporary password. Sign out of any other account or use a separate
+   browser profile first. Replace the temporary password on first use.
+5. Choose Set Up Authenticator, follow the on-screen instructions and
+   store the single-use backup codes privately. On future sign-ins,
+   use your own password and an authenticator code. The dashboard
+   opens after verification.
+
+The account is named and auditable. Only the Headteacher can approve,
+revoke or disable maintenance access. From your dashboard, open
+Maintenance Account > Reset a Forgotten Password to recover a verified
+school account, including the Headteacher's, when needed. Your own
+password and recent authenticator verification are required. You do not
+use or see the Headteacher's password. No default or master password
+is included. The three-minute inactivity sign-out still applies.

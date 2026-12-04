@@ -44,7 +44,7 @@ except ImportError:
         pass
 
 app = Flask(__name__)
-PORTAL_VERSION = '27'
+PORTAL_VERSION = '28'
 IDLE_TIMEOUT_SECONDS = 3 * 60
 SESSION_COOKIE_RENEW_SECONDS = 5 * 60
 MAX_ACTIVITY_DELAY_MS = 12000
@@ -1071,7 +1071,7 @@ def portal_token_hash():
 
 
 def sign_in_endpoint(role):
-    return {'teacher': 'teacher_login', DEVELOPER_ROLE: 'developer_login'}.get(role, 'login')
+    return 'teacher_login' if role == 'teacher' else 'login'
 
 
 def portal_role():
@@ -1250,8 +1250,8 @@ def add_portal_security_controls(response):
     """Attach to rendered HTML without replacing the school's existing base template."""
     expires_at = g.get('portal_expires_at') if session.get('user_id') else None
     link = None
-    if request.endpoint == 'dashboard' and session.get('role') == 'headteacher' and response.status_code == 200:
-        link = ('manage_developers', 'Manage Developer Access')
+    if request.endpoint == 'manage_passwords' and session.get('role') == 'headteacher' and response.status_code == 200:
+        link = ('manage_developers', 'Maintenance Accounts')
     elif request.endpoint == 'dashboard' and g.get('privileged_developer') and response.status_code == 200:
         link = ('developer_portal', 'Maintenance Account')
     if (expires_at is None and link is None) or response.mimetype != 'text/html' or response.is_streamed or response.direct_passthrough:
@@ -1842,6 +1842,8 @@ def update_donation_status(donation_id):
 
 @app.route('/login', methods=['GET','POST'])
 def login():
+    if session.get('user_id'):
+        return redirect(url_for('profile' if session.get('role') == 'teacher' else 'dashboard'))
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
@@ -1850,12 +1852,17 @@ def login():
             flash(f'Too many wrong login attempts. Try again after {LOGIN_LOCK_MINUTES} minutes or ask the Headteacher/HR to reset your password.', 'danger')
             return render_template('login.html')
         conn = get_db()
-        user = conn.execute('SELECT * FROM users WHERE username=? AND role<>?', (username, DEVELOPER_ROLE)).fetchone()
+        user = conn.execute('SELECT * FROM users WHERE username=?', (username,)).fetchone()
         conn.close()
         if user and user['is_active'] and check_password_hash(user['password'], password) and establish_user_session(user, profile_first=user['role'] == 'teacher'):
             record_login_attempt(username, True)
-            log_security_event('Login successful', username=user['username'], role=user['role'])
-            flash(f'Login successful. Welcome to the {user["position"]} portal.', 'success')
+            if user['role'] == DEVELOPER_ROLE:
+                # A password starts an ordinary session. Full access is still
+                # blocked by restrict_developer_access until MFA is verified.
+                log_security_event('Developer password accepted')
+            else:
+                log_security_event('Login successful', username=user['username'], role=user['role'])
+                flash(f'Login successful. Welcome to the {user["position"]} portal.', 'success')
             destination = 'profile' if user['role'] == 'teacher' else 'dashboard'
             return redirect(url_for('change_password' if user['must_change_password'] else destination))
         record_login_attempt(username, False)
@@ -1890,31 +1897,10 @@ def teacher_login():
     return render_template('teacher_login.html')
 
 
-@app.route('/maintenance-access', methods=['GET', 'POST'])
+@app.get('/maintenance-access')
 def developer_login():
-    if session.get('role') == DEVELOPER_ROLE:
-        return redirect(url_for('developer_portal'))
-    if session.get('user_id'):
-        flash('Sign out of your current account before using the maintenance sign-in.', 'info')
-        return redirect(url_for('dashboard'))
-    if request.method == 'POST':
-        username = request.form.get('username', '').strip().lower()[:50]
-        password = request.form.get('password', '')
-        if too_many_login_attempts(username):
-            log_security_event('Blocked developer login attempt', username=username, role=DEVELOPER_ROLE)
-            flash(f'Too many login attempts. Try again in {LOGIN_LOCK_MINUTES} minutes.', 'warning')
-            return render_template('developer_access.html', mode='login'), 429
-        with closing(get_db()) as conn:
-            developer = conn.execute('SELECT * FROM users WHERE username=? AND role=? AND is_active=1',
-                                     (username, DEVELOPER_ROLE)).fetchone()
-        if developer and check_password_hash(developer['password'], password) and establish_user_session(developer):
-            record_login_attempt(username, True)
-            log_security_event('Developer password accepted')
-            return redirect(url_for('change_password' if developer['must_change_password'] else 'developer_portal'))
-        record_login_attempt(username, False)
-        log_security_event('Developer login failed', username=username, role=DEVELOPER_ROLE)
-        flash('Wrong username or password. If you need access, contact the Headteacher.', 'danger')
-    return render_template('developer_access.html', mode='login')
+    # Compatibility for old bookmarks; only Admin Login accepts credentials.
+    return redirect(url_for('login'), code=303)
 
 
 @app.get('/developer')
@@ -2081,7 +2067,7 @@ def developer_authenticator():
             return render_template('developer_access.html', mode='mfa_completed', recovery_codes=recovery_codes)
         if session.get('must_change_password'):
             return redirect(url_for('change_password'))
-        return redirect(url_for('developer_portal'))
+        return redirect(url_for('dashboard'))
 
     if grant['totp_secret']:
         return render_template('developer_access.html', mode='mfa_verify')
@@ -2199,7 +2185,7 @@ def manage_developers():
                                   (DEVELOPER_ROLE,)).fetchall()
     return render_template('developer_access.html', mode='manage', developers=developers,
                            issued_username=issued_username, issued_password=issued_password,
-                           issued_setup_code=issued_setup_code, login_path=url_for('developer_login'),
+                           issued_setup_code=issued_setup_code,
                            mfa_available=Fernet is not None)
 
 
